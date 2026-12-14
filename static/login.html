@@ -1,52 +1,43 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en-IN">
 <head>
-  <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>FireSense — Fire Department Login</title>
-  <meta name="description" content="Fire Department login portal for FireSense — access your incident dashboard."/>
-  <link rel="stylesheet" href="/static/css/style.css"/>
+  <meta charset="utf-8">
+  <script src="js/theme.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Station login · FireSense</title>
+  <meta name="theme-color" content="#141f34">
+  <link rel="icon" href="icons/flame.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <link rel="preload" href="vendor/dm-sans/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
 </head>
-<body>
-  <div class="auth-page">
-    <div class="auth-card">
-      <div class="auth-logo">🔥 Fire<span>Sense</span>
-        <div class="auth-subtitle">Fire Department Portal</div>
+<body class="auth-page">
+  <header class="topbar">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="index.html"><img src="icons/flame.svg" alt="" width="33" height="40">Fire<span>Sense</span></a>
+      <a class="btn btn-secondary" href="index.html"><i data-icon="back"></i>Report a fire</a>
+    </nav>
+  </header>
+  <noscript>Enable JavaScript to use FireSense.</noscript>
+  <main class="wrap auth-main">
+    <section class="card auth-login">
+      <div class="auth-art" aria-hidden="true"></div>
+      <div class="auth-content">
+        <h1>Station login</h1>
+        <p>Sign in to review and manage incident reports.</p>
+        <form id="login-form" data-submit="handleLogin">
+          <label>Station name<input class="input" id="login-name" maxlength="100" placeholder="Enter your station name" required autocomplete="username"></label>
+          <label>Password<input class="input" id="login-pass" type="password" placeholder="Enter your password" required autocomplete="current-password"></label>
+          <div id="login-error" role="alert" class="hidden auth-error"></div>
+          <button class="btn btn-primary btn-full" type="submit" id="login-btn">Sign in to dashboard</button>
+        </form>
+        <p class="auth-footer">New to FireSense? <a href="register.html">Register a station</a></p>
       </div>
-
-      <div id="login-error" class="hidden" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);color:var(--danger);border-radius:var(--radius-sm);padding:12px 16px;margin-bottom:16px;font-size:14px;"></div>
-
-      <form id="login-form" onsubmit="handleLogin(event)">
-        <div class="form-group">
-          <label class="label" for="login-name">Office Name</label>
-          <input class="input" id="login-name" type="text" placeholder="e.g. Mumbai Fire Brigade – HQ" required autocomplete="organization"/>
-        </div>
-        <div class="form-group">
-          <label class="label" for="login-pass">Password</label>
-          <input class="input" id="login-pass" type="password" placeholder="••••••••" required/>
-        </div>
-        <button class="btn btn-primary btn-full btn-lg" type="submit" id="login-btn">
-          🚒 Login to Dashboard
-        </button>
-      </form>
-
-      <div class="divider"><span>or</span></div>
-
-      <div class="auth-footer">
-        New fire office? <a href="/register">Register your station →</a>
-      </div>
-      <div class="auth-footer" style="margin-top:10px">
-        <a href="/" style="color:var(--text-muted)">← Back to Citizen Portal</a>
-      </div>
-
-      <div style="margin-top:24px;background:var(--bg-panel);border-radius:var(--radius-sm);padding:14px;font-size:12px;color:var(--text-muted)">
-        <strong style="color:var(--fire-orange)">Demo Credentials</strong><br/>
-        Any pre-seeded office name + password: <code style="color:var(--text-primary)">office123</code><br/>
-        e.g. <em>Mumbai Fire Brigade – HQ</em>
-      </div>
-    </div>
-  </div>
-  <div class="toast-container" id="toast-container"></div>
-  <script src="/static/js/auth.js"></script>
+    </section>
+  </main>
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  <script src="js/common.js"></script>
+  <script src="js/auth.js"></script>
 </body>
 </html>

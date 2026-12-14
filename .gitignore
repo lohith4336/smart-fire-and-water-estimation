@@ -1,28 +1,34 @@
+# Local environments and Python cache
+.venv/
+.train/
+venv/
+env/
 __pycache__/
 *.py[cod]
-*$py.class
-venv/
-.env
-.venv
-env/
-# SQLite databases
-*.db
-*.sqlite
-*.sqlite3
-# Flask session
-.flask_session/
-# Uploads and temporary files
-uploads/
-static/uploads/
-temp_*
-*.log
-# IDEs
-.vscode/
-.idea/
-.vs/
+.pytest_cache/
+node_modules/
 
-# AI Folders & Massive Models
+# Secrets and private runtime data
+.env
+.env.*
+data/
+static/uploads/
+uploads/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Local datasets, models, tools, and editor files
 datasets/
 runs/
 *.h5
-fire_model.h5
+*.pt
+.vscode/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db

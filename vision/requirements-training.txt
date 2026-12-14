@@ -1,0 +1,6 @@
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+scikit-learn==1.10.0
+pyarrow==26.0.1
+onnx==1.23.2
+threadpoolctl==3.8.0

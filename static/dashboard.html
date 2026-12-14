@@ -1,213 +1,132 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en-IN">
 <head>
-  <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>FireSense — Fire Department Dashboard</title>
-  <link rel="stylesheet" href="/static/css/style.css"/>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-  <style>
-    body { overflow: hidden; }
-    .dash-layout { display: flex; flex-direction: column; height: 100vh; }
-    .dash-body { flex: 1; display: grid; grid-template-columns: 300px 1fr; overflow: hidden; }
-    .notif-badge { background: var(--fire-red); color: white; border-radius: 99px;
-      padding: 2px 8px; font-size: 11px; font-weight: 700; margin-left: 6px; }
-    .office-name-display { font-size: 14px; color: var(--text-muted); }
-    .office-name-display strong { color: var(--fire-orange); }
-    .new-alert-banner {
-      background: linear-gradient(90deg, rgba(255,69,0,0.15), rgba(255,107,53,0.08));
-      border: 1px solid rgba(255,69,0,0.4);
-      border-radius: var(--radius-sm); padding: 12px 16px;
-      display: flex; align-items: center; gap: 10px;
-      font-size: 13px; font-weight: 600; color: var(--fire-orange);
-      position: sticky; top: 0; z-index: 50;
-      animation: slideUp 0.4s ease;
-    }
-    .progress-bar {
-      height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 8px;
-    }
-    .progress-fill {
-      height: 100%; border-radius: 3px;
-      background: linear-gradient(90deg, var(--fire-red), var(--fire-orange));
-      transition: width 0.5s ease;
-    }
-    .tab-content { display: none; }
-    .tab-content.active { display: block; }
-    .dash-tabs { display: flex; gap: 4px; margin-bottom: 20px; }
-    .dash-tab-btn {
-      padding: 10px 20px; border: none; border-radius: var(--radius-sm);
-      background: var(--bg-panel); color: var(--text-muted);
-      font-family: 'Inter', sans-serif; font-weight: 500; font-size: 14px;
-      cursor: pointer; transition: var(--transition); border: 1px solid var(--border);
-    }
-    .dash-tab-btn.active {
-      background: linear-gradient(135deg, var(--fire-red), var(--fire-orange));
-      color: white; border-color: transparent;
-    }
-    .empty-state { text-align: center; padding: 60px 20px; color: var(--text-muted); }
-    .empty-state-icon { font-size: 48px; margin-bottom: 12px; }
-    .tip-chip {
-      background: rgba(255,184,48,0.1); border: 1px solid rgba(255,184,48,0.3);
-      border-radius: 99px; padding: 4px 12px; font-size: 12px;
-      color: var(--fire-yellow); display: inline-flex; align-items: center; gap: 4px;
-    }
-  </style>
+  <meta charset="utf-8">
+  <script src="js/theme.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Station dashboard · FireSense</title>
+  <meta name="theme-color" content="#141f34">
+  <link rel="icon" href="icons/flame.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <link rel="preload" href="vendor/dm-sans/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
 </head>
-<body>
-  <div class="dash-layout">
-
-    <!-- TOP NAV -->
-    <nav class="dash-navbar">
-      <div class="flex gap-3">
-        <div class="dash-logo">🔥 FireSense</div>
-        <span class="badge badge-pending" style="font-size:11px">🇮🇳 India</span>
-      </div>
-      <div class="flex gap-3" style="align-items:center">
-        <div class="office-name-display">Station: <strong id="office-name-lbl">—</strong></div>
-        <button class="btn btn-ghost btn-sm" id="alert-bell-btn" title="New Alerts">
-          🔔 <span class="notif-badge hidden" id="notif-count">0</span>
-        </button>
-        <button class="btn btn-secondary btn-sm" onclick="exportPDF()">📄 Export PDF</button>
-        <button class="btn btn-ghost btn-sm" onclick="logout()">⬅ Logout</button>
+<body class="dashboard-page">
+  <header class="topbar">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="index.html"><img src="icons/flame.svg" alt="" width="33" height="40">Fire<span>Sense</span></a>
+      <div class="nav-actions">
+        <button class="btn btn-sm" data-click="focusLatestReport" id="notif-bell" title="View latest report" aria-label="View latest report"><i data-icon="bell"></i><span class="hidden" id="notif-count">New</span></button>
+        <button class="btn btn-secondary btn-sm" data-click="exportPDF" aria-label="Export all reports as PDF" title="Export all reports as PDF"><i data-icon="download"></i><span>Export PDF</span></button>
+        <button class="btn btn-dark btn-sm" data-click="logout">Sign out</button>
       </div>
     </nav>
+  </header>
+  <noscript>Enable JavaScript to use FireSense.</noscript>
+  <div class="wrap dash-body">
+    <aside class="card dash-sidebar" aria-label="Incident reports">
+      <div class="section-heading">
+        <h2><i data-icon="folder"></i>Incidents</h2>
+        <button class="btn btn-sm" data-click="refreshDashboard" aria-label="Refresh dashboard" title="Refresh dashboard"><i data-icon="refresh"></i></button>
+      </div>
+      <span class="field-icon"><i data-icon="search"></i>
+        <input class="input" type="search" id="search-input" placeholder="Location, name or priority" aria-label="Search reports" data-input="filterReports">
+      </span>
+      <div class="sidebar-filters">
+        <select class="select" id="filter-status" aria-label="Filter by status" data-change="loadReports">
+          <option value="All">All statuses</option><option>Pending</option><option>Dispatched</option><option>Resolved</option>
+        </select>
+        <select class="select" id="filter-priority" aria-label="Filter by priority" data-change="loadReports">
+          <option value="All">All priorities</option><option>Unreviewed</option><option>Low</option><option>Moderate</option><option>High</option>
+        </select>
+        <label>Report date<input class="input" id="filter-date" type="date" aria-label="Filter by date in India" data-change="loadReports"></label>
+        <button class="btn btn-sm" data-click="clearFilters">Clear filters</button>
+      </div>
+      <p class="folder-hint" id="folder-hint"></p>
+      <div class="sidebar-list" id="report-list" aria-live="polite">Loading reports…</div>
+    </aside>
 
-    <div class="dash-body">
-
-      <!-- SIDEBAR -->
-      <aside class="dash-sidebar">
-        <div class="sidebar-header">
-          <div style="font-size:13px; font-weight:700; margin-bottom:10px; color:var(--fire-orange)">
-            📋 Incident Reports
-          </div>
-          <input class="input" id="search-input" type="text" placeholder="🔍 Search..." oninput="filterReports()" style="font-size:13px; padding:9px 12px"/>
+    <main class="dash-content" id="dash-content">
+      <div class="station-title">
+        <h1 id="office-name-lbl">Station dashboard</h1>
+        <span id="poll-status">Connecting…</span>
+      </div>
+      <div class="practice-notice" id="practice-notice" hidden>
+        <span>Private practice station. Public reports require approval.</span>
+        <a class="btn btn-secondary" href="/?practice=1">Send a practice report</a>
+      </div>
+      <div id="new-alert-banner" class="hidden new-alert-banner">
+        <span id="new-alert-text" role="status"></span>
+        <button class="btn btn-sm" data-click="focusLatestReport">View</button>
+        <button class="btn btn-sm" data-click="dismissBanner">Dismiss</button>
+      </div>
+      <nav class="dash-tabs" aria-label="Dashboard views">
+        <button class="dash-tab-btn active" data-tab="overview" id="dtab-overview" aria-pressed="true"><i data-icon="grid"></i>Overview</button>
+        <button class="dash-tab-btn" data-tab="report" id="dtab-report" aria-pressed="false"><i data-icon="report"></i>Report details</button>
+        <button class="dash-tab-btn" data-tab="map" id="dtab-map" aria-pressed="false"><i data-icon="pin"></i>Map</button>
+        <button class="dash-tab-btn" data-tab="analytics" id="dtab-analytics" aria-pressed="false"><i data-icon="chart"></i>Analytics</button>
+      </nav>
+      <section id="tab-overview" class="tab-content active" aria-label="Station totals">
+        <div class="stats-bar">
+          <div class="stat-card"><span>Total reports</span><strong id="stat-total">–</strong><small id="stat-incidents"></small></div>
+          <div class="stat-card"><span>Pending</span><strong id="stat-pending">–</strong></div>
+          <div class="stat-card"><span>Dispatched</span><strong id="stat-dispatched">–</strong></div>
+          <div class="stat-card"><span>Resolved</span><strong id="stat-resolved">–</strong></div>
         </div>
-
-        <div class="sidebar-filters">
-          <select class="select" id="filter-status" onchange="loadReports()" style="font-size:13px;padding:8px 12px">
-            <option value="All">All Statuses</option>
-            <option value="Pending">Pending</option>
-            <option value="Dispatched">Dispatched</option>
-            <option value="Resolved">Resolved</option>
-          </select>
-          <select class="select" id="filter-severity" onchange="loadReports()" style="font-size:13px;padding:8px 12px">
-            <option value="All">All Severities</option>
-            <option value="Small">Small</option>
-            <option value="Medium">Medium</option>
-            <option value="Large">Large</option>
-          </select>
-          <input class="input" type="date" id="filter-date" onchange="loadReports()" style="font-size:13px;padding:8px 12px"/>
-          <button class="btn btn-ghost btn-sm" onclick="clearFilters()">✖ Clear Filters</button>
+        <div class="card priorities">
+          <h2>Review priority</h2><p>All reports assigned to this station</p>
+          <div class="priority-row"><span>Unreviewed</span><div class="progress-bar"><div id="bar-unreviewed"></div></div><strong id="stat-unreviewed">–</strong></div>
+          <div class="priority-row"><span>Low</span><div class="progress-bar"><div id="bar-low"></div></div><strong id="stat-low">–</strong></div>
+          <div class="priority-row"><span>Moderate</span><div class="progress-bar"><div id="bar-moderate"></div></div><strong id="stat-moderate">–</strong></div>
+          <div class="priority-row"><span>High</span><div class="progress-bar"><div id="bar-high"></div></div><strong id="stat-high">–</strong></div>
         </div>
-
-        <div class="sidebar-list" id="report-list">
-          <div class="empty-state">
-            <div class="empty-state-icon">📭</div>
-            <div>No reports yet</div>
-          </div>
+        <div class="actions">
+          <button class="btn btn-dark" data-tab="map"><i data-icon="pin"></i>Incident map</button>
+          <button class="btn btn-secondary" data-tab="analytics"><i data-icon="chart"></i>View analytics</button>
         </div>
-      </aside>
-
-      <!-- MAIN CONTENT -->
-      <main class="dash-content" id="dash-content">
-
-        <!-- New alert banner -->
-        <div id="new-alert-banner" class="hidden new-alert-banner" style="margin-bottom:16px">
-          🚨 <span id="new-alert-text">New emergency report received!</span>
-          <button class="btn btn-sm btn-primary" style="margin-left:auto" onclick="dismissBanner()">View</button>
+        <details class="settings">
+          <summary>Station settings</summary>
+          <button class="btn btn-danger-ghost" data-click="deleteStation">Delete station account</button>
+        </details>
+      </section>
+      <section id="tab-report" class="tab-content" aria-label="Incident details">
+        <div id="report-detail-placeholder" class="card empty-state">
+          <h2>Select a report</h2><p>Choose an incident from the report list to review its details and update its status.</p>
         </div>
-
-        <!-- TABS -->
-        <div class="dash-tabs">
-          <button class="dash-tab-btn active" onclick="switchDashTab('overview')" id="dtab-overview">📊 Overview</button>
-          <button class="dash-tab-btn" onclick="switchDashTab('report')" id="dtab-report">📋 Report Detail</button>
-          <button class="dash-tab-btn" onclick="switchDashTab('map')" id="dtab-map">🗺️ Map View</button>
+        <div id="report-detail" class="hidden detail-panel"></div>
+      </section>
+      <section id="tab-map" class="tab-content" aria-label="Incident map">
+        <p class="legend">Latest matching report per incident <span class="badge badge-pending">Pending</span><span class="badge badge-dispatched">Dispatched</span><span class="badge badge-resolved">Resolved</span></p>
+        <div class="map-panel-container"><div id="dashboard-map"></div></div>
+      </section>
+      <section id="tab-analytics" class="tab-content" aria-label="Analytics">
+        <p>Charts reflect the current report filters. Dates are in Indian Standard Time.</p>
+        <div class="analytics-grid">
+          <div class="chart-card"><h3>Reports in the last 7 days</h3><div class="chart-wrap"><canvas id="chart-timeline" aria-label="Reports in the last 7 days"></canvas></div></div>
+          <div class="chart-card"><h3>Review priority</h3><div class="chart-wrap"><canvas id="chart-priority" aria-label="Review priority"></canvas></div></div>
+          <div class="chart-card"><h3>Report status</h3><div class="chart-wrap"><canvas id="chart-status" aria-label="Report status"></canvas></div></div>
         </div>
-
-        <!-- OVERVIEW TAB -->
-        <div id="tab-overview" class="tab-content active">
-          <div class="stats-bar">
-            <div class="stat-card">
-              <div class="stat-value" id="stat-total">0</div>
-              <div class="stat-label">Total Reports</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-value" style="color:var(--warning)" id="stat-pending">0</div>
-              <div class="stat-label">Pending</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-value" style="color:var(--info)" id="stat-dispatched">0</div>
-              <div class="stat-label">Dispatched</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-value" style="color:var(--success)" id="stat-resolved">0</div>
-              <div class="stat-label">Resolved</div>
-            </div>
-          </div>
-
-          <!-- Severity bar -->
-          <div class="card" style="margin-bottom:20px">
-            <div style="font-size:15px;font-weight:700;margin-bottom:14px">🔥 Severity Breakdown</div>
-            <div class="flex gap-4" style="margin-bottom:10px">
-              <div style="flex:1">
-                <div style="font-size:12px;color:var(--success);margin-bottom:4px;font-weight:600">SMALL</div>
-                <div class="progress-bar"><div class="progress-fill" id="bar-small" style="width:0%;background:var(--success)"></div></div>
-              </div>
-              <div style="flex:1">
-                <div style="font-size:12px;color:var(--warning);margin-bottom:4px;font-weight:600">MEDIUM</div>
-                <div class="progress-bar"><div class="progress-fill" id="bar-medium" style="width:0%;background:var(--warning)"></div></div>
-              </div>
-              <div style="flex:1">
-                <div style="font-size:12px;color:var(--danger);margin-bottom:4px;font-weight:600">LARGE</div>
-                <div class="progress-bar"><div class="progress-fill" id="bar-large" style="width:0%;background:var(--danger)"></div></div>
-              </div>
-            </div>
-            <div class="flex gap-3" style="font-size:13px;color:var(--text-muted)">
-              <span>🟢 Small: <strong id="stat-small">0</strong></span>
-              <span>🟡 Medium: <strong id="stat-medium">0</strong></span>
-              <span>🔴 Large: <strong id="stat-large">0</strong></span>
-            </div>
-          </div>
-
-          <div class="card">
-            <div style="font-size:15px;font-weight:700;margin-bottom:12px">💡 Quick Actions</div>
-            <div class="flex gap-3 flex-wrap">
-              <button class="btn btn-secondary btn-sm" onclick="loadReports()">🔄 Refresh Reports</button>
-              <button class="btn btn-secondary btn-sm" onclick="exportPDF()">📄 Export PDF</button>
-              <button class="btn btn-ghost btn-sm" onclick="switchDashTab('map')">🗺️ View Map</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- REPORT DETAIL TAB -->
-        <div id="tab-report" class="tab-content">
-          <div id="report-detail-placeholder" class="empty-state">
-            <div class="empty-state-icon">👈</div>
-            <div>Select a report from the sidebar to view details</div>
-          </div>
-          <div id="report-detail" class="hidden detail-panel">
-            <!-- Dynamic content will be filled by dashboard.js -->
-          </div>
-        </div>
-
-        <!-- MAP TAB -->
-        <div id="tab-map" class="tab-content">
-          <div class="card" style="margin-bottom:16px; padding:16px 20px">
-            <div style="font-size:15px;font-weight:700;margin-bottom:4px">🗺️ Incident Map — India</div>
-            <div style="font-size:13px;color:var(--text-muted)">All incoming fire reports plotted geographically. Red markers = reports, blue = your station.</div>
-          </div>
-          <div class="map-panel-container" style="height:calc(100vh - 280px)">
-            <div id="dashboard-map" style="width:100%;height:100%"></div>
-          </div>
-        </div>
-
-      </main><!-- /.dash-content -->
-    </div><!-- /.dash-body -->
-  </div><!-- /.dash-layout -->
-
-  <div class="toast-container" id="toast-container"></div>
-
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="/static/js/dashboard.js"></script>
+      </section>
+    </main>
+  </div>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <h2 id="delete-title">Delete this station?</h2>
+    <p>All reports and attachments will be permanently deleted.</p>
+    <form id="delete-form" data-submit="confirmStationDeletion">
+      <label>Station password<input class="input" id="delete-password" type="password" autocomplete="current-password" required></label>
+      <p id="delete-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn btn-secondary" data-click="cancelDeletion">Cancel</button>
+        <button class="btn btn-primary" type="submit">Delete station</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/chart/chart.umd.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/dashboard.js"></script>
 </body>
 </html>

@@ -1,13 +1,21 @@
 services:
   - type: web
     name: firesense
-    env: python
+    runtime: python
+    plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 16 --timeout 120 --no-control-socket
+    healthCheckPath: /api/health
     envVars:
-      - key: RENDER
-        value: "true"
+      - key: PYTHON_VERSION
+        value: "3.12.14"
+      - key: DATA_DIR
+        value: /var/data
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
     disk:
-      name: uploads-disk
-      mountPath: /opt/render/project/src/static/uploads
+      name: firesense-data
+      mountPath: /var/data
       sizeGB: 1

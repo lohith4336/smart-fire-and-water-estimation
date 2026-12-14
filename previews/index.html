@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Device previews · FireSense</title>
+  <link rel="icon" href="../static/icons/flame.svg">
+  <style>
+    @font-face { font-family: "DM Sans"; src: url("../static/vendor/dm-sans/dm-sans.woff2") }
+    * { box-sizing: border-box }
+    body {
+      --paper: white; --ink: #142037; --muted: #596982; --line: #dae1eb; --accent: #d93820;
+      color: var(--ink); margin: 0; font: 15px/1.4 "DM Sans", sans-serif;
+      background: radial-gradient(#ccd5e3 0.8px, transparent 1px) 0 0/18px 18px #eef2f8;
+    }
+    body.dark {
+      color-scheme: dark; --paper: #19243a; --ink: #eff4ff; --muted: #b6c3da; --line: #394961; --accent: #ff8669;
+      background: radial-gradient(#26354b 0.8px, transparent 1px) 0 0/18px 18px #0c1424;
+    }
+    header, .logo, nav, .controls, button, figcaption { display: flex; align-items: center; gap: 10px }
+    header { padding: 15px 4%; background: var(--paper); border-bottom: 1px solid var(--line); flex-wrap: wrap; justify-content: space-between }
+    .logo { font-weight: 850; font-size: 23px; letter-spacing: -1px; gap: 0 }
+    .logo img { width: 26px; margin: -3px 6px 0 0 }
+    .logo span { color: var(--accent) }
+    .logo small { font-size: 14px; font-weight: 600; letter-spacing: 0; border-left: 1px solid var(--line); padding-left: 16px; margin-left: 16px; color: var(--muted) }
+    button, select {
+      font: 650 14px/1.3 "DM Sans", sans-serif; background: var(--paper); color: var(--ink); border: 1px solid var(--line);
+      padding: 10px 14px; min-height: 42px; border-radius: 10px; cursor: pointer; justify-content: center;
+    }
+    svg { height: 18px; width: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+    nav { justify-content: center; margin: 22px auto; width: fit-content; gap: 4px; border-radius: 14px; background: var(--paper); border: 1px solid var(--line); padding: 5px }
+    nav button { border: none; color: var(--muted) }
+    button:hover, a:hover { color: var(--accent) }
+    nav button[aria-pressed=true] { background: var(--ink); color: var(--paper) }
+    figure { margin: 0 auto 22px; width: min(94%, var(--width), max(860px, (100svh - 220px) * var(--ratio))) }
+    .screen {
+      border-radius: 14px; border: 5px solid #273347; background: var(--paper); aspect-ratio: var(--ratio);
+      overflow: auto; scrollbar-width: thin; box-shadow: 0 14px 36px #12213d21;
+    }
+    .phone { width: min(94%, var(--width), max(318px, (100svh - 225px) * var(--ratio))) }
+    .phone .screen { width: 100%; border-width: 7px; border-radius: 32px; scrollbar-width: none }
+    .dark .moon, body:not(.dark) .sun { display: none }
+    #capture { display: block; width: 100%; height: auto }
+    figcaption { justify-content: space-between; margin: 15px 4px 0; font-size: 13px; font-weight: 600; color: var(--muted); flex-wrap: wrap }
+    a { color: var(--ink); text-underline-offset: 3px }
+    @media (max-width: 650px) {
+      header { justify-content: center; gap: 12px }
+      .controls, nav { width: 100%; justify-content: center }
+      nav { width: 94%; margin-block: 15px }
+      nav button { font-size: 12px; padding: 7px 2px; flex: 1; flex-direction: column; gap: 4px }
+      .phone { width: min(94%, var(--width)) }
+      .screen { border-width: 3px }
+      figcaption { font-size: 12px }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo"><img alt="" src="../static/icons/flame.svg">Fire<span>Sense</span><small>Device previews</small></div>
+    <div class="controls">
+      <select id="page" aria-label="Page to preview">
+        <option value="report">Report a fire</option>
+        <option value="register">Register a station</option>
+        <option value="login">Station login</option>
+        <option value="dashboard">Dashboard</option>
+      </select>
+      <button id="theme">
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m8 8h2M12 20v2M2 12h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg>Dark mode</button>
+    </div>
+  </header>
+  <main>
+    <nav aria-label="Device">
+      <button data-device="windows" data-size="1366 768"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></svg>Windows PC</button>
+      <button data-device="android" data-size="412 915"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="1.5" width="12" height="21" rx="2"/><path d="M12 4h.01M10 20h4"/></svg>Android</button>
+      <button data-device="ios" data-size="390 844"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="1.5" width="13" height="21" rx="3"/><path d="M10 4h4m-4 16h4"/></svg>iPhone</button>
+      <button data-device="macos" data-size="1440 900"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M1 19h22"/></svg>MacBook</button>
+    </nav>
+    <figure>
+      <div class="screen" tabindex="0" role="region" aria-label="Scrollable screenshot"><img id="capture" alt=""></div>
+      <figcaption><span id="size" aria-live="polite"></span><a target="_blank" rel="noopener" id="open">Full image ↗</a></figcaption>
+    </figure>
+  </main>
+  <script>
+    const buttons = [...document.querySelectorAll('nav button')];
+    const frame = document.querySelector('figure');
+    const capture = document.getElementById('capture');
+    const page = document.getElementById('page');
+    const theme = document.getElementById('theme');
+    let active = buttons[0];
+    function update() {
+      const [width, height] = active.dataset.size.split(' ').map(Number);
+      const dark = document.body.classList.contains('dark');
+      for (const button of buttons) button.setAttribute('aria-pressed', button === active);
+      theme.lastChild.textContent = dark ? 'Light mode' : 'Dark mode';
+      frame.style.setProperty('--ratio', width / height);
+      frame.style.setProperty('--width', width + 'px');
+      frame.classList.toggle('phone', width < height);
+      const file = 'screens/' + active.dataset.device + '-' + page.value + (dark ? '-dark' : '') + '.png';
+      capture.src = file;
+      capture.alt = active.textContent + ' · ' + page.selectedOptions[0].textContent + (dark ? ' in dark mode' : ' in light mode');
+      document.getElementById('size').textContent = width + ' × ' + height + (width < height ? '  ·  Scroll to explore' : '  ·  Browser preview');
+      document.getElementById('open').href = file;
+      capture.parentElement.scrollTop = 0;
+    }
+    for (const button of buttons) button.onclick = () => { active = button; update(); };
+    page.onchange = update;
+    theme.onclick = () => { document.body.classList.toggle('dark'); update(); };
+    update();
+  </script>
+</body>
+</html>

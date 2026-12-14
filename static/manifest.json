@@ -1,33 +1,27 @@
 {
   "name": "FireSense",
   "short_name": "FireSense",
-  "description": "Report fires instantly — alert the nearest fire station across India",
-  "start_url": "/",
+  "description": "Share incident locations and attachments with a station registered on FireSense.",
+  "start_url": "index.html",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#0a0a0a",
-  "theme_color": "#FF4500",
+  "orientation": "any",
+  "background_color": "#f5f7fa",
+  "theme_color": "#141f34",
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/microsoft/fluentui-emoji/main/assets/Fire/3D/fire_3d.png",
+      "src": "icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png"
     },
     {
-      "src": "https://raw.githubusercontent.com/microsoft/fluentui-emoji/main/assets/Fire/3D/fire_3d.png",
+      "src": "icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png"
     }
   ],
-  "shortcuts": [
-    {
-      "name": "Report Fire",
-      "short_name": "Report",
-      "description": "Quickly report a fire",
-      "url": "/",
-      "icons": [{ "src": "https://raw.githubusercontent.com/microsoft/fluentui-emoji/main/assets/Fire/3D/fire_3d.png", "sizes": "96x96" }]
-    }
+  "categories": [
+    "utilities",
+    "health"
   ],
-  "categories": ["utilities", "health"],
   "lang": "en-IN"
 }

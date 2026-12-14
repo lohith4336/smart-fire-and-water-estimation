@@ -1,133 +1,133 @@
-/* auth.js — FireSense Login & Register Logic */
-
-// ─── Toast ────────────────────────────────────────────
-function showToast(msg, type = 'info') {
-  const icons = { success: '✅', error: '❌', info: 'ℹ️', warning: '⚠️' };
-  const container = document.getElementById('toast-container');
-  const el = document.createElement('div');
-  el.className = `toast toast-${type}`;
-  el.innerHTML = `<span style="font-size:18px">${icons[type]}</span><span style="flex:1">${msg}</span>`;
-  container.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0'; el.style.transform = 'translateX(120%)';
-    el.style.transition = 'all 0.3s'; setTimeout(() => el.remove(), 350);
-  }, 4000);
-}
-
-// ─── Login ────────────────────────────────────────────
-async function handleLogin(e) {
-  e.preventDefault();
-  const btn = document.getElementById('login-btn');
-  const errEl = document.getElementById('login-error');
-  btn.disabled = true; btn.textContent = '⏳ Logging in...';
-  errEl.classList.add('hidden');
-
-  const name = document.getElementById('login-name').value.trim();
-  const password = document.getElementById('login-pass').value;
-
+async function handleLogin(event) {
+  event.preventDefault();
+  const button = byId('login-btn');
+  const errorBox = byId('login-error');
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Signing in…';
+  errorBox.classList.add('hidden');
   try {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, password })
+    await api('/api/auth/login', {
+      method: 'POST', json: { name: byId('login-name').value.trim(), password: byId('login-pass').value },
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Login failed');
-
-    localStorage.setItem('fs_token', data.token);
-    localStorage.setItem('fs_office_id', data.office_id);
-    localStorage.setItem('fs_office_name', data.office_name);
-    window.location.href = '/dashboard';
-  } catch (err) {
-    errEl.textContent = '❌ ' + err.message;
-    errEl.classList.remove('hidden');
-    btn.disabled = false; btn.textContent = '🚒 Login to Dashboard';
+    location.assign('/dashboard');
+  } catch (error) {
+    errorBox.textContent = error.message;
+    errorBox.classList.remove('hidden');
+    button.disabled = false;
+    button.textContent = label;
   }
 }
 
-// ─── Register ─────────────────────────────────────────
-let regMap = null;
-let regMarker = null;
+let stationMarker = null;
 
-window.addEventListener('DOMContentLoaded', () => {
-  // Only init register map if on register page
-  const mapEl = document.getElementById('reg-map');
-  if (!mapEl) return;
-
-  regMap = L.map('reg-map', {
-    center: [20.5937, 78.9629],
-    zoom: 5,
-    minZoom: 4,
-    maxZoom: 16,
-  });
-
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '© OpenStreetMap', maxZoom: 19
-  }).addTo(regMap);
-
-  // Restrict to India-ish bounds
-  const indiaBounds = L.latLngBounds([6.5, 68.0], [37.5, 98.0]);
-  regMap.setMaxBounds(indiaBounds.pad(0.3));
-
-  regMap.on('click', function(e) {
-    const { lat, lng } = e.latlng;
-    document.getElementById('reg-lat').value = lat.toFixed(6);
-    document.getElementById('reg-lng').value = lng.toFixed(6);
-    if (regMarker) regMap.removeLayer(regMarker);
-    regMarker = L.marker([lat, lng], {
-      icon: L.divIcon({
-        html: '<div style="font-size:26px">🚒</div>',
-        className: 'custom-marker-icon', iconAnchor: [13, 13]
-      })
-    }).addTo(regMap);
-    regMarker.bindPopup('<strong>Station Location Set</strong>').openPopup();
-  });
-});
-
-async function handleRegister(e) {
-  e.preventDefault();
-  const btn = document.getElementById('reg-btn');
-  const errEl = document.getElementById('reg-error');
-  const sucEl = document.getElementById('reg-success');
-  errEl.classList.add('hidden');
-  sucEl.classList.add('hidden');
-
-  const pass = document.getElementById('reg-pass').value;
-  const pass2 = document.getElementById('reg-pass2').value;
-  if (pass !== pass2) {
-    errEl.textContent = '❌ Passwords do not match';
-    errEl.classList.remove('hidden'); return;
+function initStationMap() {
+  if (!byId('reg-map')) return;
+  const map = window.L && L.map('reg-map', { scrollWheelZoom: false }).setView([21, 79], 4);
+  if (map) addTiles(map);
+  const lat = byId('reg-lat');
+  const lng = byId('reg-lng');
+  const detect = byId('reg-detect');
+  const status = byId('reg-location-status');
+  let lookup = 0;
+  function cancelLookup() {
+    lookup++;
+    detect.disabled = false;
+    status.textContent = 'Check the station pin before registering.';
   }
-  const lat = parseFloat(document.getElementById('reg-lat').value);
-  const lng = parseFloat(document.getElementById('reg-lng').value);
-  if (isNaN(lat) || isNaN(lng)) {
-    errEl.textContent = '❌ Please click on the map to set your station location';
-    errEl.classList.remove('hidden'); return;
+  function syncMarker() {
+    cancelLookup();
+    if (!map) return;
+    if (!lat.validity.valid || !lng.validity.valid) {
+      stationMarker?.remove();
+      stationMarker = null;
+      return;
+    }
+    const point = [lat.valueAsNumber, lng.valueAsNumber];
+    if (!stationMarker) {
+      stationMarker = L.marker(point, { draggable: true }).addTo(map);
+      stationMarker.on('dragend', () => setPoint(stationMarker.getLatLng().wrap()));
+    }
+    stationMarker.setLatLng(point);
+    map.setView(point, Math.max(12, map.getZoom()));
   }
+  function setPoint(point) {
+    lat.value = point.lat.toFixed(6);
+    lng.value = point.lng.toFixed(6);
+    syncMarker();
+  }
+  map?.on('click', ({ latlng }) => setPoint(latlng.wrap()));
+  for (const input of [lat, lng]) {
+    input.addEventListener('input', cancelLookup);
+    input.addEventListener('change', syncMarker);
+  }
+  detect.addEventListener('click', () => {
+    const request = ++lookup;
+    function failed() {
+      if (request !== lookup) return;
+      detect.disabled = false;
+      status.textContent = 'GPS unavailable. Allow location access or choose the station pin manually.';
+    }
+    if (!navigator.geolocation) return failed();
+    detect.disabled = true;
+    status.textContent = 'Finding your location…';
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      if (request !== lookup) return;
+      setPoint({ lat: coords.latitude, lng: coords.longitude });
+      map?.setView([coords.latitude, coords.longitude], 17);
+      const accuracy = coords.accuracy > 0 ? 'GPS accuracy ±' + Math.ceil(coords.accuracy) + ' m.' : 'Location detected.';
+      status.textContent = accuracy + ' Adjust the pin if needed.';
+    }, failed, { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 });
+  });
+}
 
-  btn.disabled = true; btn.textContent = '⏳ Registering...';
-
+async function handleRegister(event) {
+  event.preventDefault();
+  const button = byId('reg-btn');
+  const errorBox = byId('reg-error');
+  const success = byId('reg-success');
+  const label = button.textContent;
+  errorBox.classList.add('hidden');
+  success.classList.add('hidden');
+  const password = byId('reg-pass').value;
+  if (byId('reg-detect').disabled) {
+    showToast('Wait for GPS or set the location manually.', 'warning');
+    return;
+  }
+  if (password !== byId('reg-pass2').value) {
+    errorBox.textContent = 'The passwords do not match.';
+    errorBox.classList.remove('hidden');
+    return;
+  }
+  button.disabled = true;
+  button.textContent = 'Registering…';
   try {
-    const res = await fetch('/api/auth/register', {
+    const result = await api('/api/auth/register', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: document.getElementById('reg-name').value.trim(),
-        address: document.getElementById('reg-address').value.trim(),
-        contact: document.getElementById('reg-contact').value.trim(),
-        lat, lng, password: pass
-      })
+      json: {
+        name: byId('reg-name').value.trim(), address: byId('reg-address').value.trim(),
+        contact: byId('reg-contact').value.trim(), password,
+        lat: byId('reg-lat').valueAsNumber, lng: byId('reg-lng').valueAsNumber,
+      },
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Registration failed');
-    sucEl.classList.remove('hidden');
-    document.getElementById('reg-form').reset();
-    if (regMarker) { regMap.removeLayer(regMarker); regMarker = null; }
-    showToast('Station registered! You can now login.', 'success');
-  } catch (err) {
-    errEl.textContent = '❌ ' + err.message;
-    errEl.classList.remove('hidden');
-    btn.disabled = false; btn.textContent = '🏢 Register Station';
+    event.target.reset();
+    stationMarker?.remove();
+    stationMarker = null;
+    if (result.practice_only) {
+      success.firstChild.textContent = 'Practice station ready. Sign in to send a private test report. Public reports require approval. ';
+    }
+    success.classList.remove('hidden');
+    event.target.hidden = true;
+    success.querySelector('a').focus();
+  } catch (error) {
+    errorBox.textContent = error.message;
+    errorBox.classList.remove('hidden');
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
-  btn.disabled = false; btn.textContent = '🏢 Register Station';
 }
+
+window.addEventListener('DOMContentLoaded', initStationMap);
+
+bindActions('submit', { handleLogin, handleRegister });

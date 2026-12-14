@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 48">
+  <defs><linearGradient id="heat" x1="0" y1="0" x2=".5" y2="1">
+    <stop stop-color="#ff7d26"/><stop offset="1" stop-color="#ef2a18"/>
+  </linearGradient></defs>
+  <path fill="url(#heat)" d="M18 1C22 13 1 19 2 31c.5 8 6 14 15 16C6 39 19 32 18 25c7 4 13 14 5 22 11-2 16-10 15-19-.4-5-3-10-7-14 .6 4 .1 7-2 9C30 14 26 6 18 1Z"/>
+  <path fill="#ff9120" d="M20 33c0 5-8 8-2 14 6 1 8-8 2-14"/>
+</svg>

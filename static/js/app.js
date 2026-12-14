@@ -1,1393 +1,614 @@
-/* ═══════════════════════════════════════════════════════
-   FireSense — Unified SPA JavaScript (app.js)
-   Fixed: relative API URL, camera-first UI, reporter fields,
-          registration reliability, dashboard caller info
-═══════════════════════════════════════════════════════ */
+let locationPin = null;
+const practice = new URLSearchParams(location.search).get('practice') === '1';
+const submitLabel = practice ? 'Submit practice report' : 'Submit fire report';
+const touchInput = matchMedia('(pointer: coarse)');
+const pinHint = () => touchInput.matches ? 'Tap the map to drop a pin' : 'Click the map to drop a pin';
+let map = null;
+let marker = null;
+let nearestLine = null;
+let nearestRequest = 0;
+let directoryEmpty = false;
+let gpsRequest = 0;
+let media = null;
+let previewUrl = null;
+const mediaHint = byId('media-indicator').textContent;
+let stream = null;
+let starting = false;
+let cameraRequest = 0;
+let facingMode = 'environment';
+let recorder = null;
+let recordTimer = null;
+let checking = false;
+let sending = false;
+let submissionId = null;
+let lastSubmission = null;
+const imageExtensions = /\.(jpe?g|png|webp|gif|heic|heif)$/i;
+const videoExtensions = /\.(mp4|webm|mov|avi)$/i;
 
-// Determine API base URL correctly even if running via Live Server (port 5500)
-const IS_LOCAL = ['localhost','127.0.0.1'].includes(window.location.hostname) || window.location.protocol === 'file:';
-const localName = window.location.hostname || '127.0.0.1';
-const API = IS_LOCAL ? `http://${localName}:5000` : '';
-
-// ─── Server Wake-Up (only on cloud — skipped on localhost) ───────────────────
-let serverReady = IS_LOCAL; // treat localhost as always-ready
-
-async function pingServer() {
-  if (IS_LOCAL) return true;
-  try {
-    const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(API + '/api/health', { signal: controller.signal });
-    clearTimeout(tid);
-    if (res.ok) {
-      serverReady = true;
-      const banner = document.getElementById('server-wake-banner');
-      if (banner) banner.style.display = 'none';
-      return true;
-    }
-  } catch (e) {}
-  return false;
-}
-
-async function ensureServerReady() {
-  if (serverReady) return true;
-  const ok = await pingServer();
-  if (ok) return true;
-  // Only show the banner on cloud (not localhost)
-  if (!IS_LOCAL) {
-    let banner = document.getElementById('server-wake-banner');
-    if (!banner) {
-      banner = document.createElement('div');
-      banner.id = 'server-wake-banner';
-      banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#FF4500;color:white;text-align:center;padding:10px 16px;font-size:14px;font-family:Inter,sans-serif;font-weight:600;';
-      banner.innerHTML = '⏳ Server is waking up (Render free tier). Please wait 30 seconds and try again…';
-      document.body.prepend(banner);
-    }
-    banner.style.display = 'block';
-    return new Promise(resolve => {
-      const iv = setInterval(async () => {
-        const ready = await pingServer();
-        if (ready) { clearInterval(iv); resolve(true); }
-      }, 5000);
-    });
-  }
-  return true;
-}
-
-// ─── Fetch with Auto-Retry ────────────────────────────────────────────────────
-async function fetchWithRetry(url, opts = {}, retries = 2) {
-  await ensureServerReady();
-  for (let i = 0; i <= retries; i++) {
-    try {
-      return await fetch(url, opts);
-    } catch (err) {
-      if (i === retries) throw err;
-      await new Promise(r => setTimeout(r, 3000));
-    }
-  }
-}
-
-// Ping only on cloud, not localhost
-if (!IS_LOCAL) pingServer();
-
-// ─── Page Router ─────────────────────────────────────
-let regMap = null, regMarker = null;
-let citizenMap = null, userMarker = null;
-let dashMap = null, reportMarkers = [];
-
-function showPage(name) {
-  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-  document.getElementById('page-' + name).classList.add('active');
-
-  // Cleanup maps when leaving pages
-  if (name !== 'citizen') destroyCitizenMap();
-  if (name !== 'register') destroyRegMap();
-  if (name !== 'dashboard') destroyDashMap();
-
-  if (name === 'citizen') { 
-    initCitizenMap(); 
-  } else {
-    stopCitizenCamera();
-  }
-
-  if (name === 'register')  initRegMap();
-  if (name === 'dashboard') initDashboard();
-
-  const hash = name === 'citizen' ? '' : '#' + name;
-  if (window.location.hash !== hash && name !== 'citizen') {
-    window.location.hash = hash;
-  } else if (name === 'citizen' && window.location.hash) {
-    window.history.pushState(null, '', window.location.pathname);
-  }
-}
-
-// ─── Listen to hash changes for back/forward buttons ───
-window.addEventListener('hashchange', () => {
-  const hash = window.location.hash.replace('#', '');
-  if (['login', 'register', 'dashboard'].includes(hash)) {
-    showPage(hash);
-  } else if (!hash) {
-    showPage('citizen');
-  }
-});
-
-// ─── Toast ────────────────────────────────────────────
-function showToast(msg, type = 'info') {
-  const icons = { success: '✅', error: '❌', info: 'ℹ️', warning: '⚠️' };
-  const el = document.createElement('div');
-  el.className = `toast toast-${type}`;
-  el.innerHTML = `<span style="font-size:18px">${icons[type]||'ℹ️'}</span><span style="flex:1">${msg}</span>`;
-  document.getElementById('toast-container').appendChild(el);
-  setTimeout(() => { el.style.opacity='0'; el.style.transform='translateX(120%)'; el.style.transition='all .3s'; setTimeout(()=>el.remove(),350); }, 4500);
-}
-
-/* ══════════════════════════════════════════════════════
-   CITIZEN PORTAL — CAMERA-FIRST
-══════════════════════════════════════════════════════ */
-let selectedFile = null;
-let selectedVideo = null;
-let cameraStream = null;
-let isCameraStarting = false;
-let cameraWantsToStop = false;
-let mediaRecorder = null, recordedChunks = [];
-let isRecording = false;
-let userLat = null, userLng = null;
-let nearestOffice = null, allOffices = [];
-let currentFacingMode = 'environment'; // back camera by default
-let hasCameraSupport = false;
-
-// ── Auto-start camera on load ─────────────────────────
-async function startCitizenCamera() {
-  if (cameraStream || isCameraStarting) return; // already running or starting
-  isCameraStarting = true;
-  cameraWantsToStop = false;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    // No camera API → just show upload button
-    document.getElementById('cam-prompt').style.display = 'none';
-    document.getElementById('cam-controls').style.display = 'flex';
-    hasCameraSupport = false;
-    isCameraStarting = false;
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: currentFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false
-    });
-
-    if (cameraWantsToStop) {
-      stream.getTracks().forEach(t => t.stop());
-      isCameraStarting = false;
-      return;
-    }
-
-    cameraStream = stream;
-    const feed = document.getElementById('cam-feed');
-    if (feed) {
-      feed.srcObject = cameraStream;
-      await feed.play().catch(() => {});
-    }
-    
-    if (cameraWantsToStop) { stopCitizenCamera(); return; }
-
-    document.getElementById('cam-prompt').style.display = 'none';
-    document.getElementById('cam-controls').style.display = 'flex';
-    hasCameraSupport = true;
-  } catch (e) {
-    // Permission denied or no camera
-    document.getElementById('cam-prompt').style.display = 'none';
-    document.getElementById('cam-controls').style.display = 'flex';
-    // Hide camera-dependent buttons
-    document.getElementById('btn-capture').style.display = 'none';
-    document.getElementById('btn-record').style.display = 'none';
-    hasCameraSupport = false;
-  } finally {
-    isCameraStarting = false;
-  }
-}
-
-async function flipCamera() {
-  currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
-  if (cameraStream) {
-    cameraStream.getTracks().forEach(t => t.stop());
-    cameraStream = null;
-  }
-  await startCitizenCamera();
+function fileKind(file) {
+  if (imageExtensions.test(file.name) || /^image\/(jpeg|png|webp|gif|heic|heif)$/i.test(file.type)) return 'image';
+  if (videoExtensions.test(file.name)) return 'video';
+  return null;
 }
 
 function stopCitizenCamera() {
-  cameraWantsToStop = true;
-  if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
-  const feed = document.getElementById('cam-feed');
-  if (feed) feed.srcObject = null;
-  
-  const prompt = document.getElementById('cam-prompt');
-  const controls = document.getElementById('cam-controls');
-  if (prompt) prompt.style.display = 'flex';
-  if (controls) controls.style.display = 'none';
+  cameraRequest++;
+  starting = false;
+  if (recorder?.state === 'recording') recorder.stop();
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+  byId('cam-feed').srcObject = null;
+  byId('cam-feed').style.display = 'none';
+  byId('cam-controls').style.display = 'none';
+  byId('cam-prompt').style.display = 'flex';
+  byId('cam-zone').classList.toggle('active', Boolean(media));
+  byId('btn-report').disabled = checking || sending;
+  if (!media) byId('media-indicator').textContent = mediaHint;
 }
 
-// ── Capture a photo frame ──────────────────────────────
+function nativePhoto() {
+  if (!sending && !checking && !stream) byId('native-camera').click();
+}
+
+function cameraFallback() {
+  stopCitizenCamera();
+  byId('native-fallback').hidden = false;
+  byId('media-indicator').textContent = 'Live camera unavailable. Use the device camera or upload a file.';
+  byId('native-fallback').focus();
+}
+
+async function startCitizenCamera() {
+  if (starting || stream || sending || checking || media) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    cameraFallback();
+    nativePhoto();
+    return;
+  }
+  byId('native-fallback').hidden = true;
+  byId('media-indicator').textContent = 'Allow camera access or choose Upload file.';
+  starting = true;
+  const request = ++cameraRequest;
+  try {
+    const next = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    if (request !== cameraRequest) {
+      next.getTracks().forEach(track => track.stop());
+      return;
+    }
+    stream = next;
+    byId('cam-zone').classList.add('active');
+    byId('btn-report').disabled = true;
+    byId('btn-capture').disabled = byId('btn-rec-start').disabled = true;
+    byId('media-indicator').textContent = 'Take a photo, record a clip or close the camera to skip.';
+    next.getVideoTracks()[0].onended = () => {
+      if (request === cameraRequest) cameraFallback();
+    };
+    byId('cam-feed').srcObject = stream;
+    byId('cam-feed').style.display = 'block';
+    byId('cam-prompt').style.display = 'none';
+    byId('cam-controls').style.display = 'flex';
+    await byId('cam-feed').play();
+    if (request !== cameraRequest) return;
+    byId('btn-capture').disabled = byId('btn-rec-start').disabled = false;
+    byId('cam-zone').scrollIntoView({ block: 'center' });
+  } catch {
+    if (request === cameraRequest) cameraFallback();
+  } finally {
+    if (request === cameraRequest) starting = false;
+  }
+}
+
+function flipCamera() {
+  if (recorder?.state === 'recording' || starting) return;
+  facingMode = facingMode === 'environment' ? 'user' : 'environment';
+  stopCitizenCamera();
+  startCitizenCamera();
+}
+
 function captureFrame() {
-  const feed = document.getElementById('cam-feed');
-  const snap = document.getElementById('cam-snapshot');
-  if (!feed || !cameraStream) { showToast('Camera not active', 'error'); return; }
-  snap.width = feed.videoWidth || 1280;
-  snap.height = feed.videoHeight || 720;
-  snap.getContext('2d').drawImage(feed, 0, 0);
-  snap.toBlob(blob => {
-    selectedFile = new File([blob], 'capture.jpg', { type: 'image/jpeg' });
-    // Show in overlay
-    const img = document.getElementById('snap-img');
-    const vid = document.getElementById('snap-vid');
-    img.src = URL.createObjectURL(blob);
-    img.style.display = 'block';
-    vid.style.display = 'none';
-    vid.src = '';
-    document.getElementById('snap-overlay').style.display = 'block';
-    snap.style.display = 'none';
-  }, 'image/jpeg', 0.92);
+  const request = cameraRequest;
+  const video = byId('cam-feed');
+  if (!video.videoWidth || video.readyState < 2 || !stream) {
+    showToast('Wait for the camera preview before taking a photo.', 'warning');
+    return;
+  }
+  const canvas = byId('cam-snapshot');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  byId('btn-capture').disabled = byId('btn-rec-start').disabled = true;
+  try {
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    canvas.toBlob(blob => {
+      if (request !== cameraRequest) return;
+      if (!blob) return cameraFallback();
+      preview(new File([blob], 'capture.jpg', { type: 'image/jpeg' }), true);
+    }, 'image/jpeg', 0.87);
+  } catch {
+    cameraFallback();
+  }
 }
 
-// ── File upload ────────────────────────────────────────
+function startVideoRecord() {
+  if (!stream || recordTimer) return;
+  const request = cameraRequest;
+  if (!window.MediaRecorder?.isTypeSupported) {
+    showToast('Video recording is unavailable in this browser.', 'warning');
+    return;
+  }
+  const mimeType = ['video/webm', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+  if (!mimeType) {
+    showToast('This browser cannot record a supported video format.', 'warning');
+    return;
+  }
+  const chunks = [];
+  let bytes = 0;
+  let tooLarge = false;
+  let failed = false;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2500000 });
+    recorder.ondataavailable = ({ data }) => {
+      bytes += data.size;
+      if (bytes > 40 * 1024 * 1024) {
+        tooLarge = true;
+        stopVideoRecord();
+      } else if (data.size && !tooLarge) {
+        chunks.push(data);
+        // Some browsers emit a header before any video frames are encoded.
+        if (bytes > 1024 && request === cameraRequest) {
+          byId('btn-rec-stop').disabled = false;
+          byId('rec-dot').textContent = 'Recording';
+        }
+      }
+    };
+    recorder.onstop = () => {
+      resetRecording();
+      if (request !== cameraRequest || failed) return;
+      if (tooLarge) {
+        showToast('The recording exceeds 40 MB. Try a shorter clip.', 'error');
+      } else if (bytes > 1024) {
+        preview(new File(chunks, mimeType === 'video/webm' ? 'recording.webm' : 'recording.mp4', { type: mimeType }), true);
+      } else {
+        showToast('No video was captured. Please try again or upload a clip.', 'error');
+      }
+    };
+    recorder.onerror = () => {
+      failed = true;
+      resetRecording();
+      showToast('Recording failed. You can upload a video instead.', 'error');
+    };
+    recorder.start(250);
+  } catch {
+    resetRecording();
+    showToast('Recording failed. You can upload a video instead.', 'error');
+    return;
+  }
+  byId('btn-rec-start').style.display = 'none';
+  byId('btn-capture').disabled = byId('btn-flip').disabled = true;
+  byId('btn-rec-stop').style.display = 'flex';
+  byId('btn-rec-stop').disabled = true;
+  byId('rec-dot').textContent = 'Starting…';
+  byId('rec-dot').classList.add('show');
+  const start = performance.now();
+  recordTimer = setInterval(() => {
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    if (seconds >= 1) byId('btn-rec-stop').disabled = false;
+    byId('rec-timer').textContent = `00:${String(seconds).padStart(2, '0')}`;
+    if (seconds >= 30) stopVideoRecord();
+  }, 250);
+}
+
+function resetRecording() {
+  clearInterval(recordTimer);
+  recordTimer = null;
+  recorder = null;
+  byId('rec-dot').classList.remove('show');
+  byId('btn-rec-start').style.display = '';
+  byId('btn-capture').disabled = byId('btn-flip').disabled = false;
+  byId('btn-rec-stop').style.display = 'none';
+  byId('rec-timer').textContent = '00:00';
+}
+
+function stopVideoRecord() {
+  if (recorder?.state === 'recording') recorder.stop();
+}
+
 function triggerUpload() {
-  document.getElementById('file-input').click();
+  byId('file-input').click();
 }
 
 function handleFileSelect(input) {
-  if (input.files && input.files[0]) processMediaFile(input.files[0]);
-}
-
-function processMediaFile(file) {
-  if (file.type.startsWith('image/')) {
-    selectedFile = file; selectedVideo = null;
-    const img = document.getElementById('snap-img');
-    const vid = document.getElementById('snap-vid');
-    img.src = URL.createObjectURL(file); img.style.display = 'block';
-    vid.style.display = 'none'; vid.src = '';
-    document.getElementById('snap-overlay').style.display = 'block';
-  } else if (file.type.startsWith('video/')) {
-    selectedVideo = file; selectedFile = null;
-    const img = document.getElementById('snap-img');
-    const vid = document.getElementById('snap-vid');
-    img.style.display = 'none'; img.src = '';
-    vid.src = URL.createObjectURL(file); vid.style.display = 'block';
-    document.getElementById('snap-overlay').style.display = 'block';
-  } else {
-    showToast('Unsupported file type', 'error');
-  }
-}
-
-function retakeMedia() {
-  selectedFile = null; selectedVideo = null;
-  document.getElementById('snap-overlay').style.display = 'none';
-  document.getElementById('snap-img').src = '';
-  document.getElementById('snap-vid').src = '';
-  updateMediaIndicator();
-  startCitizenCamera();
-}
-
-async function useMedia() {
-  document.getElementById('snap-overlay').style.display = 'none';
-  document.getElementById('analyzing-overlay').style.display = 'flex';
-  stopCitizenCamera();
-
-  const fd = new FormData();
-  if (selectedFile) fd.append('image', selectedFile);
-  if (selectedVideo) fd.append('video', selectedVideo);
-
-  try {
-    const res = await fetchWithRetry(API + '/api/analyze-media', { method: 'POST', body: fd });
-    const text = await res.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch(e) { throw new Error(text ? `Server Error: ${text.substring(0, 100)}` : "Empty response from server"); }
-    document.getElementById('analyzing-overlay').style.display = 'none';
-
-    if (!res.ok) throw new Error(data.error || 'Analysis failed');
-
-    if (!data.fire_detected) {
-      showToast('No fire detected in the image. You may still report manually below.', 'warning');
-      document.getElementById('pre-analysis-container').style.display = 'none';
-      return;
-    }
-
-    // Fire detected, show results
-    window.lastAnalysisData = JSON.stringify(data);
-    
-    document.getElementById('pre-sev-text').textContent = data.severity;
-    
-    // UI behavior for small fires based on user request
-    const rBtn = document.getElementById('btn-report');
-    const actRow = document.getElementById('pre-actions-row');
-    const reporterForm = document.getElementById('reporter-form-section');
-    const smallFireMsg = document.getElementById('small-fire-msg');
-    
-    if (data.severity === 'Tiny' || data.severity === 'Small') {
-      if (actRow) actRow.style.display = 'block';
-      if (rBtn) rBtn.style.display = 'none'; // Hide submit button entirely
-      if (reporterForm) reporterForm.style.display = 'none'; // Hide reporter form
-      if (smallFireMsg) smallFireMsg.style.display = 'block'; // Show educational message
-    } else {
-      if (actRow) actRow.style.display = 'none';
-      if (rBtn) {
-        rBtn.style.display = 'flex';
-        rBtn.textContent = '🔥 REPORT FIRE NOW';
-        rBtn.style.background = '';
-      }
-      if (reporterForm) reporterForm.style.display = 'block';
-      if (smallFireMsg) smallFireMsg.style.display = 'none';
-    }
-
-    const colors = { Tiny: '#3B82F6', Small: 'var(--success)', Medium: 'var(--warning)', Large: 'var(--danger)' };
-    document.getElementById('pre-sev-text').style.color = colors[data.severity] || 'var(--fire-orange)';
-    document.getElementById('pre-water-text').textContent = (data.water_liters).toLocaleString('en-IN') + ' L';
-    
-    const tipsList = document.getElementById('pre-tips-list');
-    tipsList.innerHTML = '';
-    if (data.safety_tips) {
-      data.safety_tips.forEach(t => {
-        const li = document.createElement('li');
-        li.textContent = t;
-        tipsList.appendChild(li);
-      });
-    }
-
-    document.getElementById('pre-analysis-container').style.display = 'block';
-    
-    updateMediaIndicator();
-    document.getElementById('report-sheet').scrollTo({ top: 0, behavior: 'smooth' });
-  } catch(err) {
-    document.getElementById('analyzing-overlay').style.display = 'none';
-    showToast('Analysis error (you can still submit): ' + err.message, 'error');
-  }
+  if (input.files[0]) preview(input.files[0], input.id === 'native-camera');
+  input.value = '';
 }
 
 function clearSelectedMedia() {
-  selectedFile = null; selectedVideo = null;
-  window.lastAnalysisData = null;
-  document.getElementById('pre-analysis-container').style.display = 'none';
-  updateMediaIndicator();
-  document.getElementById('snap-overlay').style.display = 'none';
-  startCitizenCamera();
+  media = null;
+  byId('snap-overlay').hidden = true;
+  byId('snap-img').removeAttribute('src');
+  const video = byId('snap-vid');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  byId('cam-zone').classList.remove('active');
+  byId('cam-prompt').style.visibility = '';
+  byId('media-indicator').classList.remove('attached');
+  byId('media-indicator').textContent = mediaHint;
+  byId('report-error').hidden = true;
 }
 
-function updateMediaIndicator() {
-  const ind = document.getElementById('media-indicator');
-  const txt = document.getElementById('media-indicator-text');
-  if (selectedFile) {
-    ind.style.display = 'block';
-    txt.textContent = `Photo ready (${(selectedFile.size/1024).toFixed(0)} KB)`;
-  } else if (selectedVideo) {
-    ind.style.display = 'block';
-    txt.textContent = `Video ready (${(selectedVideo.size/1024).toFixed(0)} KB)`;
-  } else {
-    ind.style.display = 'none';
+function retakeMedia() {
+  const captured = byId('retake').dataset.captured === 'yes';
+  clearSelectedMedia();
+  if (captured) startCitizenCamera();
+  else triggerUpload();
+}
+
+// Resize large phone images before upload. The server still validates and normalizes every photo.
+async function preparePhoto(file) {
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  image.src = url;
+  try {
+    await image.decode();
+    const longest = Math.max(image.naturalWidth, image.naturalHeight);
+    if (longest <= 2560 && file.size <= 15 * 1024 * 1024) return file;
+    const scale = Math.min(1, 2560 / longest);
+    const canvas = byId('cam-snapshot');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (blob?.size) return new File([blob], 'photo.jpg', { type: 'image/jpeg' });
+  } catch {
+    // HEIC and some other valid files need server-side decoding.
+  } finally {
+    URL.revokeObjectURL(url);
   }
+  return file;
 }
 
-// ── Location ───────────────────────────────────────────
-function detectLocation() {
-  const st = document.getElementById('loc-status');
-  const co = document.getElementById('loc-coords');
-  st.textContent = '⏳ Detecting...';
-  if (!navigator.geolocation) { st.textContent = '⚠ GPS not supported'; return; }
-  navigator.geolocation.getCurrentPosition(pos => {
-    userLat = pos.coords.latitude; userLng = pos.coords.longitude;
-    st.textContent = '✅ GPS active';
-    co.textContent = `${userLat.toFixed(5)}° N, ${userLng.toFixed(5)}° E`;
-    if (citizenMap) {
-      if (userMarker) citizenMap.removeLayer(userMarker);
-      userMarker = L.marker([userLat, userLng], {
-        icon: L.divIcon({ html: '<div style="font-size:26px;line-height:1">🔴</div>', className:'', iconAnchor:[13,13] }),
-        draggable: true
-      }).addTo(citizenMap).bindPopup('<strong style="color:#FF4500">📍 Your Location</strong><br/><small style="color:gray">Drag pin to adjust</small>').openPopup();
-      
-      userMarker.on('dragend', function (e) {
-        const p = userMarker.getLatLng();
-        userLat = p.lat; userLng = p.lng;
-        co.textContent = `${userLat.toFixed(5)}° N, ${userLng.toFixed(5)}° E`;
-        st.textContent = '📍 Custom location';
-        fetchNearest();
-      });
-
-      citizenMap.flyTo([userLat, userLng], 14, { duration: 1.2 });
+async function preview(file, captured = false) {
+  if (checking || sending || recordTimer || media) return;
+  const kind = fileKind(file);
+  if (!kind || !file.size || file.size > 40 * 1024 * 1024) {
+    showToast('Choose a supported photo or video up to 40 MB. Empty files cannot be sent.', 'error');
+    return;
+  }
+  stopCitizenCamera();
+  checking = true;
+  byId('btn-report').disabled = true;
+  byId('analyzing-overlay').hidden = false;
+  byId('native-fallback').hidden = true;
+  byId('report-error').hidden = true;
+  try {
+    if (kind === 'image') file = await preparePhoto(file);
+    if (kind === 'image' && file.size > 15 * 1024 * 1024) {
+      showToast('This photo is still over 15 MB. Try a smaller photo or use the camera.', 'error');
+      return;
     }
-    fetchNearest();
-  }, () => { st.textContent = '⚠ Allow GPS permission'; });
-}
-
-// ─── Map Cleanup Functions ────────────────────────────
-function destroyCitizenMap() {
-  if (citizenMap) {
-    try {
-      citizenMap.off();
-      if (userMarker) citizenMap.removeLayer(userMarker);
-      if (officeMarkers && officeMarkers.length > 0) {
-        officeMarkers.forEach(m => citizenMap.removeLayer(m));
-        officeMarkers = [];
+    previewUrl = URL.createObjectURL(file);
+    media = file;
+    const target = byId(kind === 'image' ? 'snap-img' : 'snap-vid');
+    byId('snap-img').hidden = kind !== 'image';
+    byId('snap-vid').hidden = kind !== 'video';
+    byId('snap-fallback').hidden = true;
+    target.onerror = () => {
+      if (previewUrl && target.src === previewUrl) {
+        target.hidden = true;
+        byId('snap-fallback').hidden = false;
       }
-      citizenMap.remove();
-    } catch(e) {}
-    citizenMap = null;
-    userMarker = null;
-    officesLoaded = false;
+    };
+    target.src = previewUrl;
+    byId('cam-zone').classList.add('active');
+    byId('cam-prompt').style.visibility = 'hidden';
+    byId('snap-overlay').hidden = false;
+    byId('retake').dataset.captured = captured ? 'yes' : 'no';
+    byId('retake').textContent = captured ? 'Retake' : 'Replace';
+    byId('media-indicator').classList.add('attached');
+    byId('media-indicator').textContent = (kind === 'image' ? 'Photo' : 'Video') + ' attached. Ready to submit.';
+  } catch {
+    clearSelectedMedia();
+    showToast('Could not prepare this attachment. Try another file or report without it.', 'error');
+  } finally {
+    checking = false;
+    byId('btn-report').disabled = false;
+    byId('analyzing-overlay').hidden = true;
   }
 }
-
-function destroyRegMap() {
-  if (regMap) {
-    try {
-      regMap.off();
-      if (regMarker) regMap.removeLayer(regMarker);
-      regMap.remove();
-    } catch(e) {}
-    regMap = null;
-    regMarker = null;
+function setLocation(lat, lng, source) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    showToast('Enter latitude from −90 to 90 and longitude from −180 to 180.', 'error');
+    return;
   }
-}
-
-function destroyDashMap() {
-  if (dashMap) {
-    try {
-      dashMap.off();
-      if (reportMarkers && reportMarkers.length > 0) {
-        reportMarkers.forEach(m => dashMap.removeLayer(m));
-        reportMarkers = [];
-      }
-      dashMap.remove();
-    } catch(e) {}
-    dashMap = null;
-  }
-}
-
-let officeMarkers = [], officesLoaded = false;
-function initCitizenMap() {
-  const el = document.getElementById('citizen-map');
-  if (!el) return;
-  
-  if (citizenMap) { 
-    citizenMap.invalidateSize(); 
-    if (!officesLoaded) loadOfficesOnMap(); 
-    return; 
-  }
-  
-  try {
-    citizenMap = L.map('citizen-map', { center:[20.5937,78.9629], zoom:5, minZoom:4, maxZoom:16, zoomControl:true });
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'© OpenStreetMap', maxZoom:19 }).addTo(citizenMap);
-    citizenMap.setMaxBounds(L.latLngBounds([6.0,68.0],[37.5,97.5]).pad(0.2));
-    
-    citizenMap.on('click', e => {
-      userLat = e.latlng.lat; userLng = e.latlng.lng;
-      const st = document.getElementById('loc-status');
-      const co = document.getElementById('loc-coords');
-      st.textContent = '📍 Custom location';
-      co.textContent = `${userLat.toFixed(5)}° N, ${userLng.toFixed(5)}° E`;
-      if (userMarker) {
-        userMarker.setLatLng([userLat, userLng]);
-      } else {
-        userMarker = L.marker([userLat, userLng], {
-          icon: L.divIcon({ html: '<div style="font-size:26px;line-height:1">🔴</div>', className:'', iconAnchor:[13,13] }),
-          draggable: true
-        }).addTo(citizenMap).bindPopup('<strong style="color:#FF4500">📍 Your Location</strong><br/><small style="color:gray">Drag pin to adjust</small>').openPopup();
-        userMarker.on('dragend', function (ev) {
-          const p = userMarker.getLatLng();
-          userLat = p.lat; userLng = p.lng;
-          co.textContent = `${userLat.toFixed(5)}° N, ${userLng.toFixed(5)}° E`;
-          st.textContent = '📍 Custom location';
-          fetchNearest();
-        });
-      }
-      fetchNearest();
+  gpsRequest++;
+  byId('btn-detect').disabled = false;
+  locationPin = { lat, lng };
+  byId('loc-status').textContent = source;
+  byId('loc-coords').textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  byId('manual-lat').value = lat.toFixed(6);
+  byId('manual-lng').value = lng.toFixed(6);
+  if (map && !marker) {
+    marker = L.marker([lat, lng], { draggable: true }).addTo(map).bindTooltip('Incident location');
+    marker.on('dragend', () => {
+      const point = marker.getLatLng().wrap();
+      setLocation(point.lat, point.lng, 'Pin moved');
     });
+  }
+  marker?.setLatLng([lat, lng]);
+  if (source === 'GPS location' || source === 'Coordinates set') {
+    map?.setView([lat, lng], 13);
+  } else if (map && map.getZoom() < 11) {
+    map.setView([lat, lng], 12);
+  }
+  if (!previewMode && !practice) fetchNearest();
+}
 
-    loadOfficesOnMap();
-    detectLocation();
-  } catch(e) {
-    console.error('Map init error:', e);
-    destroyCitizenMap();
+function setManualLocation(event) {
+  event.preventDefault();
+  setLocation(byId('manual-lat').valueAsNumber, byId('manual-lng').valueAsNumber, 'Coordinates set');
+  event.currentTarget.closest('details').open = false;
+}
+
+function toggleMap() {
+  const expanded = byId('map-shell').classList.toggle('expanded');
+  const button = byId('expand-map');
+  button.setAttribute('aria-pressed', expanded);
+  button.setAttribute('aria-label', expanded ? 'Close expanded map' : 'Expand map');
+  button.querySelector('use').setAttribute('href', 'icons/ui.svg#' + (expanded ? 'close' : 'expand'));
+  map?.invalidateSize();
+}
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && byId('map-shell').classList.contains('expanded')) toggleMap();
+});
+
+function detectLocation() {
+  if (!navigator.geolocation) {
+    showToast('GPS is unavailable. Choose a map point or enter coordinates.', 'warning');
+    return;
+  }
+  const request = ++gpsRequest;
+  const previous = byId('loc-status').textContent;
+  byId('btn-detect').disabled = true;
+  byId('loc-status').textContent = 'Finding location…';
+  navigator.geolocation.getCurrentPosition(
+    ({ coords }) => {
+      if (request === gpsRequest) setLocation(coords.latitude, coords.longitude, 'GPS location');
+    },
+    () => {
+      if (request !== gpsRequest) return;
+      byId('loc-status').textContent = previous;
+      byId('btn-detect').disabled = false;
+      showToast('GPS unavailable. Pin the incident or enter coordinates.', 'warning');
+    },
+    { timeout: 10000, maximumAge: 30000 },
+  );
+}
+
+async function initMap() {
+  if (!window.L) {
+    byId('loc-status').textContent = 'Map unavailable. Use GPS or coordinates.';
+    return;
+  }
+  map = L.map('citizen-map', { scrollWheelZoom: false }).setView([21, 79], 4);
+  addTiles(map);
+  map.on('click', ({ latlng }) => setLocation(latlng.lat, latlng.wrap().lng, 'Map pin set'));
+  if (previewMode || practice) return;
+  try {
+    const offices = await api('/api/offices');
+    directoryEmpty = offices.length === 0;
+    if (directoryEmpty && !locationPin) showStationSetup();
+    for (const office of offices) {
+      const label = document.createElement('span');
+      label.textContent = office.name;
+      L.circleMarker([office.lat, office.lng], { radius: 6, color: '#fb682f' }).addTo(map).bindTooltip(label);
+    }
+  } catch {
+    // Coordinates and GPS remain available if the station directory cannot load.
   }
 }
 
-async function loadOfficesOnMap() {
-  try {
-    const res = await fetchWithRetry(API + '/api/offices');
-    if (!res.ok) throw new Error();
-    allOffices = await res.json();
-    officeMarkers.forEach(m => citizenMap.removeLayer(m)); officeMarkers = [];
-    allOffices.forEach(o => {
-      const m = L.marker([o.lat, o.lng], {
-        icon: L.divIcon({ html: '<div style="font-size:20px;line-height:1">🚒</div>', className:'', iconAnchor:[10,10] })
-      }).addTo(citizenMap)
-        .bindPopup(`<strong style="color:#FF4500">🚒 ${o.name}</strong><br/><span style="font-size:12px">${o.address}</span><br/><span style="font-size:12px">📞 ${o.contact}</span>`);
-      officeMarkers.push(m);
-    });
-    officesLoaded = true;
-  } catch(e) {
-    officesLoaded = false;
-  }
+function showStationSetup() {
+  if (practice) return;
+  directoryEmpty = true;
+  const label = byId('nearest-pill-text');
+  label.textContent = 'No approved station is available. In an emergency, call 112. ';
+  const link = document.createElement('a');
+  link.href = 'register.html';
+  link.textContent = 'Register a station';
+  label.append(link);
+  const login = document.createElement('a');
+  login.href = 'login.html';
+  login.textContent = 'sign in to practise';
+  label.append(' or ', login, '.');
+  byId('nearest-pill').classList.add('show');
+  document.querySelector('.fine-print span').textContent = 'No station available. Call 112 in an emergency.';
 }
 
 async function fetchNearest() {
-  if (!userLat || !userLng) return;
+  const { lat, lng } = locationPin;
+  const request = ++nearestRequest;
+  const label = byId('nearest-pill-text');
+  byId('nearest-pill').classList.add('show');
+  label.textContent = 'Looking for the nearest station…';
+  if (nearestLine) {
+    nearestLine.remove();
+    nearestLine = null;
+  }
   try {
-    const res = await fetchWithRetry(`${API}/api/offices/nearest?lat=${userLat}&lng=${userLng}`);
-    nearestOffice = await res.json();
-    if (nearestOffice?.lat) {
-      const pill = document.getElementById('nearest-pill');
-      const pillTxt = document.getElementById('nearest-pill-text');
-      pill.classList.add('show');
-      pillTxt.textContent = `${nearestOffice.name} — ${nearestOffice.distance_km} km away`;
-
-      L.polyline([[userLat,userLng],[nearestOffice.lat,nearestOffice.lng]],
-        { color:'#FF4500', weight:2, dashArray:'6,6', opacity:0.7 }).addTo(citizenMap);
-      const mid = [(userLat+nearestOffice.lat)/2,(userLng+nearestOffice.lng)/2];
-      L.marker(mid, { icon: L.divIcon({
-        html:`<div style="background:rgba(255,69,0,.85);color:white;border-radius:8px;padding:3px 8px;font-size:11px;font-weight:700;white-space:nowrap">${nearestOffice.distance_km} km</div>`,
-        className:'', iconAnchor:[35,10]
-      })}).addTo(citizenMap);
+    if (directoryEmpty) {
+      const offices = await api('/api/offices');
+      if (request !== nearestRequest) return;
+      directoryEmpty = offices.length === 0;
+      if (directoryEmpty) return showStationSetup();
     }
-  } catch(e) {}
+    const result = await api(`/api/offices/nearest?lat=${lat}&lng=${lng}`);
+    if (request !== nearestRequest) return;
+    directoryEmpty = false;
+    document.querySelector('.fine-print span').textContent = 'Only the nearest approved station receives your report.';
+    label.textContent = `${result.name} · ${result.distance_km} km straight-line distance`;
+    if (map) nearestLine = L.polyline([[lat, lng], [result.lat, result.lng]], {
+      color: '#ff682f', dashArray: '6,6', interactive: false,
+    }).addTo(map);
+  } catch (error) {
+    if (request !== nearestRequest) return;
+    if (error.status === 404) {
+      directoryEmpty = true;
+      showStationSetup();
+    } else label.textContent = 'Station lookup is temporarily unavailable.';
+  }
 }
 
-// ── Submit Report ─────────────────────────────────────
+function requestId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 async function submitReport() {
-  if (!userLat || !userLng) {
-    showToast('Please allow location access first', 'error');
-    detectLocation();
-    document.getElementById('report-sheet').scrollIntoView({ behavior:'smooth' });
+  if (sending || checking) return;
+  if (stream || recordTimer) {
+    showToast('Finish recording or close the camera first.', 'warning');
+    byId('cam-zone').scrollIntoView({ block: 'center' });
     return;
   }
-  if (!selectedFile && !selectedVideo) {
-    showToast('Please capture a photo or video of the fire first 📸', 'warning');
+  if (byId('btn-detect').disabled) {
+    showToast('Wait for GPS or set the location manually.', 'warning');
     return;
   }
-
-  const btn = document.getElementById('btn-report');
-  btn.disabled = true;
-  btn.textContent = '⏳ Sending Alert...';
-
-  const fd = new FormData();
-  fd.append('lat', userLat);
-  fd.append('lng', userLng);
-  fd.append('address', document.getElementById('addr-hint').value.trim());
-  fd.append('citizen_name',  document.getElementById('r-name').value.trim());
-  fd.append('citizen_phone', document.getElementById('r-phone').value.trim());
-  if (selectedFile)  fd.append('image', selectedFile);
-  if (selectedVideo) fd.append('video', selectedVideo);
-  if (window.lastAnalysisData) fd.append('analysis_data', window.lastAnalysisData);
-
+  const coords = document.querySelector('.manual-location');
+  const lat = byId('manual-lat');
+  const lng = byId('manual-lng');
+  if (lat.value !== (locationPin?.lat.toFixed(6) ?? '') || lng.value !== (locationPin?.lng.toFixed(6) ?? '')) {
+    coords.open = true;
+    if (!coords.querySelector('form').reportValidity()) return;
+    setLocation(lat.valueAsNumber, lng.valueAsNumber, 'Coordinates set');
+    coords.open = false;
+  }
+  if (!locationPin) {
+    showToast('Choose the incident location by GPS, map pin, or coordinates.', 'error');
+    byId('report-sheet').scrollIntoView({ behavior: 'smooth' });
+    return;
+  }
+  const button = byId('btn-report');
+  byId('report-error').hidden = true;
+  stopCitizenCamera();
+  sending = true;
+  byId('report-sheet').inert = true;
+  button.disabled = true;
+  button.querySelector('span').textContent = 'Submitting report…';
+  const body = new FormData();
+  body.append('lat', locationPin.lat);
+  body.append('lng', locationPin.lng);
+  body.append('address', byId('addr-hint').value.trim());
+  body.append('citizen_name', byId('citizen-name').value.trim());
+  body.append('citizen_phone', byId('citizen-phone').value.trim());
+  const signature = JSON.stringify([...body]);
+  if (!lastSubmission || signature !== lastSubmission.signature || media !== lastSubmission.media) {
+    submissionId = requestId();
+    lastSubmission = { signature, media };
+  }
+  body.append('client_request_id', submissionId);
+  if (media) body.append(fileKind(media), media);
   try {
-    // Use plain fetch (no retry) — report is a one-shot action, not a network ping
-    let res;
-    try {
-      res = await fetch(API + '/api/reports', { method: 'POST', body: fd });
-    } catch (netErr) {
-      throw new Error(`Cannot reach python server at ${API || window.location.origin}. Make sure you have opened a terminal and run 'python app.py' so the backend is online!`);
+    if (directoryEmpty) {
+      const offices = await api('/api/offices');
+      if (!offices.length) {
+        showStationSetup();
+        byId('nearest-pill').scrollIntoView({ block: 'center' });
+        showToast('No station is available. In an emergency, call 112.', 'warning');
+        return;
+      }
+      directoryEmpty = false;
     }
-
-    const text = await res.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch(e) {
-      throw new Error(text ? `Server error ${res.status}: ${text.substring(0, 120)}` : `Server returned empty response (Status: ${res.status} ${res.statusText}).`);
-    }
-    if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
-
-    // Show success screen
-    document.getElementById('suc-station').textContent = `Alerted: ${data.office_name}`;
-    document.getElementById('suc-dist').textContent = `${data.distance_km} km away · 📞 ${data.office_contact || '101'}`;
-    document.getElementById('suc-detail').innerHTML = `<strong>Your report has been successfully submitted to the nearest Fire Station.</strong><br/><br/>Their firefighters have been notified and will be responding shortly.`;
-    document.getElementById('success-screen').classList.add('show');
-    showToast(`🚒 Report submitted to ${data.office_name}! Help is on the way.`, 'success');
-
-    // Browser Push Notification
-    if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification('🔥 Fire Report Submitted!', {
-        body: `Your report was sent to ${data.office_name} — ${data.distance_km} km away.\n📞 ${data.office_contact || '101'}`,
-        icon: '/static/icons/icon-192.png',
-      });
-    } else if ('Notification' in window && Notification.permission !== 'denied') {
-      Notification.requestPermission().then(perm => {
-        if (perm === 'granted') {
-          new Notification('🔥 Fire Report Submitted!', {
-            body: `Your report was sent to ${data.office_name}. Help is on the way!`,
-            icon: '/static/icons/icon-192.png',
-          });
-        }
-      });
-    }
-  } catch(err) {
-    showToast('Error: ' + err.message, 'error');
-    btn.disabled = false;
-    btn.textContent = '🔥 REPORT FIRE NOW';
+    const result = await api(practice ? '/api/practice-reports' : '/api/reports', { method: 'POST', body });
+    byId('suc-station').textContent = result.office_name;
+    byId('suc-dist').textContent = `Report reference: ${result.report_id}`;
+    byId('success-screen').showModal();
+  } catch (error) {
+    const hint = media && [413, 422, 503].includes(error.status)
+      ? ' Remove the attachment to send just the location and details.' : '';
+    const box = byId('report-error');
+    box.textContent = `${error.message}${hint} In an emergency, call 112.`;
+    box.hidden = false;
+    if (error.status === 404) showStationSetup();
+  } finally {
+    sending = false;
+    byId('report-sheet').inert = false;
+    button.disabled = false;
+    button.querySelector('span').textContent = submitLabel;
   }
 }
 
 function reportAnother() {
-  selectedFile = null; selectedVideo = null;
-  window.lastAnalysisData = null;
-  document.getElementById('pre-analysis-container').style.display = 'none';
-  document.getElementById('success-screen').classList.remove('show');
-  document.getElementById('suc-dist').style.display = 'block';
-  document.getElementById('btn-report').disabled = false;
-  document.getElementById('btn-report').style.display = 'flex';
-  document.getElementById('btn-report').textContent = '🔥 REPORT FIRE NOW';
-  document.getElementById('btn-report').style.background = '';
-  const reporterForm = document.getElementById('reporter-form-section');
-  if (reporterForm) reporterForm.style.display = 'block';
-  const smallFireMsg = document.getElementById('small-fire-msg');
-  if (smallFireMsg) smallFireMsg.style.display = 'none';
-  document.getElementById('r-name').value = '';
-  document.getElementById('r-phone').value = '';
-  document.getElementById('addr-hint').value = '';
-  updateMediaIndicator();
-  document.getElementById('snap-overlay').style.display = 'none';
-  document.getElementById('nearest-pill').classList.remove('show');
-  startCitizenCamera();
+  byId('success-screen').close();
 }
+byId('success-screen').addEventListener('close', () => {
+  submissionId = null;
+  lastSubmission = null;
+  clearSelectedMedia();
+  for (const id of ['citizen-name', 'citizen-phone', 'addr-hint', 'manual-lat', 'manual-lng']) byId(id).value = '';
+  locationPin = null;
+  nearestRequest++;
+  gpsRequest++;
+  marker?.remove();
+  nearestLine?.remove();
+  marker = nearestLine = null;
+  byId('loc-status').textContent = pinHint();
+  byId('loc-coords').textContent = '';
+  byId('nearest-pill').classList.remove('show');
+  document.querySelector('.manual-location').open = false;
+  map?.setView([21, 79], 4);
+  byId('btn-detect').focus();
+  window.scrollTo(0, 0);
+});
 
-/* ══════════════════════════════════════════════════════
-   AUTH — LOGIN
-══════════════════════════════════════════════════════ */
-async function handleLogin(e) {
-  e.preventDefault();
-  const btn = document.getElementById('login-btn');
-  const err = document.getElementById('login-error');
-  btn.disabled = true; btn.textContent = '⏳ Logging in...';
-  err.classList.add('hidden');
-  try {
-    const res = await fetchWithRetry(API + '/api/auth/login', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({
-        name: document.getElementById('login-name').value.trim(),
-        password: document.getElementById('login-pass').value
-      })
-    });
-    const text = await res.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch(e) { throw new Error(text ? `Server Error: ${text.substring(0, 100)}` : "Empty response from server"); }
-    if (!res.ok) throw new Error(data.error || 'Login failed');
-    localStorage.setItem('fs_token', data.token);
-    localStorage.setItem('fs_office_id', data.office_id);
-    localStorage.setItem('fs_office_name', data.office_name);
-    if(data.lat && data.lng) {
-      localStorage.setItem('fs_office_lat', data.lat);
-      localStorage.setItem('fs_office_lng', data.lng);
-    }
-    showPage('dashboard');
-  } catch(ex) {
-    err.textContent = '❌ ' + ex.message;
-    err.classList.remove('hidden');
-    btn.disabled = false;
-    btn.textContent = '🚒 Login to Dashboard';
-  }
-}
-
-function togglePassword(inputId, iconId) {
-  const input = document.getElementById(inputId);
-  const icon = document.getElementById(iconId);
-  if (input && icon) {
-    if (input.type === 'password') {
-      input.type = 'text';
-      icon.textContent = '🙈';
-    } else {
-      input.type = 'password';
-      icon.textContent = '👁️';
-    }
-  }
-}
-
-/* ══════════════════════════════════════════════════════
-   AUTH — REGISTER
-══════════════════════════════════════════════════════ */
-function initRegMap() {
-  if (regMap) { regMap.invalidateSize(); return; }
-  const el = document.getElementById('reg-map');
-  if (!el) return;
-  
-  try {
-    regMap = L.map('reg-map', { center:[20.5937,78.9629], zoom:5, minZoom:4, maxZoom:16 });
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'© OSM', maxZoom:19 }).addTo(regMap);
-    regMap.setMaxBounds(L.latLngBounds([6.0,68.0],[37.5,97.5]).pad(0.2));
-    regMap.on('click', e => {
-      const {lat, lng} = e.latlng;
-      document.getElementById('reg-lat').value = lat.toFixed(6);
-      document.getElementById('reg-lng').value = lng.toFixed(6);
-      if (regMarker) regMap.removeLayer(regMarker);
-      regMarker = L.marker([lat,lng], {
-        icon: L.divIcon({ html:'<div style="font-size:26px">🚒</div>', className:'', iconAnchor:[13,13] })
-      }).addTo(regMap).bindPopup('<strong>Station Location Set</strong>').openPopup();
-    });
-
-    // Auto-detect location on initialization
-    detectRegLocation();
-  } catch(e) {
-    console.error('RegMap init error:', e);
-    destroyRegMap();
-  }
-}
-
-function detectRegLocation() {
-  const btn = document.getElementById('btn-reg-loc');
-  if (!btn) return;
-  btn.textContent = '⏳ Detecting...'; btn.disabled = true;
-  if (!navigator.geolocation) {
-    showToast('Geolocation not supported', 'error');
-    btn.textContent = '📍 Detect Location'; btn.disabled = false; return;
-  }
-  navigator.geolocation.getCurrentPosition(pos => {
-    if (!regMap) return; // Map was destroyed, abort
-    const lat = pos.coords.latitude, lng = pos.coords.longitude;
-    document.getElementById('reg-lat').value = lat.toFixed(6);
-    document.getElementById('reg-lng').value = lng.toFixed(6);
-    if (regMarker) regMap.removeLayer(regMarker);
-    regMarker = L.marker([lat,lng], {
-      icon: L.divIcon({ html:'<div style="font-size:26px">🚒</div>', className:'', iconAnchor:[13,13] })
-    }).addTo(regMap).bindPopup('<strong>Station Location Set via GPS</strong>').openPopup();
-    regMap.flyTo([lat, lng], 13);
-    btn.textContent = '✅ GPS Active'; btn.disabled = false;
-    showToast('Location detected via GPS!', 'success');
-  }, () => {
-    showToast('Please allow GPS permission in browser', 'error');
-    if (btn) { btn.textContent = '📍 Detect Location'; btn.disabled = false; }
-  });
-}
-
-// Auto-lookup address and place pin
-let addressSearchTimeout = null;
-const regAddressInput = document.getElementById('reg-address');
-if (regAddressInput) {
-  regAddressInput.addEventListener('input', (e) => {
-    clearTimeout(addressSearchTimeout);
-    const q = e.target.value.trim();
-    if (q.length < 4) return;
-    
-    addressSearchTimeout = setTimeout(async () => {
-      try {
-        const res = await fetchWithRetry(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&countrycodes=in&limit=1`);
-        const data = await res.json();
-        if (data && data.length > 0 && regMap) {
-          const lat = parseFloat(data[0].lat);
-          const lng = parseFloat(data[0].lon);
-          document.getElementById('reg-lat').value = lat.toFixed(6);
-          document.getElementById('reg-lng').value = lng.toFixed(6);
-          if (regMarker) regMap.removeLayer(regMarker);
-          regMarker = L.marker([lat,lng], {
-            icon: L.divIcon({ html:'<div style="font-size:26px">🚒</div>', className:'', iconAnchor:[13,13] })
-          }).addTo(regMap).bindPopup(`<strong>${data[0].display_name.split(',')[0]}</strong>`).openPopup();
-          regMap.flyTo([lat, lng], 13);
-        }
-      } catch (err) {}
-    }, 1200); // 1.2 second debounce to prevent spamming the API
-  });
-}
-
-async function handleRegister(e) {
-  e.preventDefault();
-  const btn = document.getElementById('reg-btn');
-  const err = document.getElementById('reg-error');
-  const suc = document.getElementById('reg-success');
-  err.classList.add('hidden'); suc.classList.add('hidden');
-
-  const pass  = document.getElementById('reg-pass').value;
-  const pass2 = document.getElementById('reg-pass2').value;
-  if (pass !== pass2) {
-    err.textContent = '❌ Passwords do not match';
-    err.classList.remove('hidden');
-    return;
-  }
-  const lat = parseFloat(document.getElementById('reg-lat').value);
-  const lng = parseFloat(document.getElementById('reg-lng').value);
-  if (isNaN(lat) || isNaN(lng)) {
-    err.textContent = '❌ Please click the map or use GPS to set station location';
-    err.classList.remove('hidden');
-    return;
-  }
-
-  btn.disabled = true; btn.textContent = '⏳ Registering...';
-
-  try {
-    const res = await fetchWithRetry(API + '/api/auth/register', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({
-        name:    document.getElementById('reg-name').value.trim(),
-        address: document.getElementById('reg-address').value.trim(),
-        contact: document.getElementById('reg-contact').value.trim(),
-        lat, lng, password: pass
-      })
-    });
-    const text = await res.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch(e) { throw new Error(text ? `Server Error: ${text.substring(0, 100)}` : "Empty response from server"); }
-    if (!res.ok) {
-      // Show specific error messages
-      const msg = data.error || 'Registration failed';
-      if (msg.toLowerCase().includes('already')) {
-        throw new Error('This office name is already registered. Choose a different name.');
-      }
-      throw new Error(msg);
-    }
-    suc.classList.remove('hidden');
-    document.getElementById('reg-form').reset();
-    if (regMarker) { regMap.removeLayer(regMarker); regMarker = null; }
-    showToast('Station registered! You can now login.', 'success');
-
-    // Browser Push Notification for Registration
-    if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification('✅ Registration Successful!', {
-        body: `Your Fire Station account has been registered. Please log in to view the dashboard and receive alerts.`,
-        icon: '/static/icons/icon-192.png',
-      });
-    } else if ('Notification' in window && Notification.permission !== 'denied') {
-      Notification.requestPermission().then(perm => {
-        if (perm === 'granted') {
-          new Notification('✅ Registration Successful!', {
-            body: `Your Fire Station account has been registered. Please log in to view the dashboard and receive alerts.`,
-            icon: '/static/icons/icon-192.png',
-          });
-        }
-      });
-    }
-
-    // Auto-redirect to login after 2s
-    setTimeout(() => showPage('login'), 2200);
-  } catch(ex) {
-    err.textContent = '❌ ' + ex.message;
-    err.classList.remove('hidden');
-    // Scroll error into view
-    err.scrollIntoView({ behavior:'smooth', block:'nearest' });
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '🏢 Register Station';
-  }
-}
-
-/* ══════════════════════════════════════════════════════
-   DASHBOARD
-══════════════════════════════════════════════════════ */
-let allReports = [], selectedReportId = null;
-let newAlertCount = 0, sseSource = null;
-let dashInited = false;
-
-function initDashboard() {
-  const tk = localStorage.getItem('fs_token');
-  if (!tk) { showPage('login'); return; }
-  document.getElementById('office-name-lbl').textContent = localStorage.getItem('fs_office_name') || '—';
-  if (!dashInited) {
-    dashInited = true;
-    initDashMap();
-    connectSSE();
-  } else if (dashMap) {
-    setTimeout(() => dashMap.invalidateSize(), 150);
-  }
-  loadReports();
-  loadStats();
-  // Stop camera when dashboard opens
-  stopCitizenCamera();
-}
-
-function authHeaders() {
-  return { 'Authorization':'Bearer ' + localStorage.getItem('fs_token'), 'Content-Type':'application/json' };
-}
-
-async function loadReports() {
-  const status   = document.getElementById('filter-status')?.value || 'All';
-  const severity = document.getElementById('filter-severity')?.value || 'All';
-  const date     = document.getElementById('filter-date')?.value || '';
-  let url = API + '/api/reports?';
-  if (status   !== 'All') url += `status=${status}&`;
-  if (severity !== 'All') url += `severity=${severity}&`;
-  if (date)              url += `date=${date}&`;
-  try {
-    const res = await fetchWithRetry(url, { headers: authHeaders() });
-    if (res.status === 401) { logout(); return; }
-    allReports = await res.json();
-    renderReportList(allReports);
-    updateMapMarkers();
-  } catch(e) {}
-}
-
-async function loadStats() {
-  try {
-    const res = await fetchWithRetry(API + '/api/reports/stats', { headers: authHeaders() });
-    if (!res.ok) return;
-    const d = await res.json();
-    document.getElementById('stat-total').textContent      = d.total;
-    document.getElementById('stat-pending').textContent    = d.pending;
-    document.getElementById('stat-dispatched').textContent = d.dispatched;
-    document.getElementById('stat-resolved').textContent   = d.resolved;
-    document.getElementById('stat-small').textContent      = d.small;
-    document.getElementById('stat-medium').textContent     = d.medium;
-    document.getElementById('stat-large').textContent      = d.large;
-    const t = d.total || 1;
-    document.getElementById('bar-small').style.width  = `${d.small/t*100}%`;
-    document.getElementById('bar-medium').style.width = `${d.medium/t*100}%`;
-    document.getElementById('bar-large').style.width  = `${d.large/t*100}%`;
-  } catch(e) {}
-}
-
-function statusBadge(s) {
-  const cls = {Pending:'badge-pending',Dispatched:'badge-dispatched',Resolved:'badge-resolved'}[s]||'badge-pending';
-  return `<span class="badge ${cls}">${s}</span>`;
-}
-
-function renderReportList(reports) {
-  const c = document.getElementById('report-list');
-  if (!reports.length) { c.innerHTML=`<div class="empty-state"><div class="empty-state-icon">📭</div><div>No reports yet</div></div>`; return; }
-  c.innerHTML = reports.map(r => {
-    const time = new Date(r.submitted_at+'Z').toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:true});
-    const img = r.image_path ? `<div class="report-thumb"><img src="${API}/static/${r.image_path}" alt="fire"/></div>` :
-                `<div class="report-thumb"><div class="report-thumb-icon">🔥</div></div>`;
-    const sev = r.severity ? `<span class="badge badge-${r.severity.toLowerCase()}">${r.severity}</span>` : '';
-    const isNew = (Date.now()-new Date(r.submitted_at+'Z').getTime())<5*60000 && r.status==='Pending';
-    const callerName = r.citizen_name ? `<span style="font-size:11px;color:var(--text-muted)">👤 ${r.citizen_name}</span>` : '';
-    return `<div class="report-item ${selectedReportId===r.id?'active':''}" id="ri-${r.id}" onclick="openReport('${r.id}')">
-      ${img}<div class="report-meta">
-        <div class="report-time">${time}</div>
-        <div class="report-addr">📍 ${r.address_hint||`${(+r.citizen_lat).toFixed(3)}°N ${(+r.citizen_lng).toFixed(3)}°E`}</div>
-        <div class="report-chips">${statusBadge(r.status)} ${sev} ${callerName}</div>
-      </div>${isNew?'<div class="new-indicator"></div>':''}
-    </div>`;
-  }).join('');
-}
-
-function filterReports() {
-  const q = document.getElementById('search-input').value.toLowerCase();
-  renderReportList(allReports.filter(r =>
-    (r.address_hint||'').toLowerCase().includes(q) ||
-    (r.severity||'').toLowerCase().includes(q) ||
-    (r.citizen_name||'').toLowerCase().includes(q) ||
-    (r.citizen_phone||'').includes(q)
-  ));
-}
-function clearFilters() {
-  document.getElementById('filter-status').value = 'All';
-  document.getElementById('filter-severity').value = 'All';
-  document.getElementById('filter-date').value = '';
-  document.getElementById('search-input').value = '';
-  loadReports();
-}
-
-function openReport(id) {
-  selectedReportId = id;
-  document.querySelectorAll('.report-item').forEach(el => el.classList.remove('active'));
-  const el = document.getElementById('ri-'+id); if(el) el.classList.add('active');
-  const report = allReports.find(r => r.id === id); if(!report) return;
-  
-  if (document.getElementById('tab-map').classList.contains('active')) {
-    updateMapMarkers();
-  } else {
-    switchDashTab('report'); 
-    renderReportDetail(report);
-  }
-}
-
-function clearReportSelection() {
-  selectedReportId = null;
-  document.querySelectorAll('.report-item').forEach(el => el.classList.remove('active'));
-  document.getElementById('report-detail-placeholder').classList.remove('hidden');
-  document.getElementById('report-detail').classList.add('hidden');
-  
-  if (document.getElementById('tab-map').classList.contains('active')) {
-    updateMapMarkers();
-    if (dashMap) dashMap.setView([20.5937,78.9629], 5);
-  }
-}
-
-function getDirectionsUrl(report) {
-  const oLat = localStorage.getItem('fs_office_lat');
-  const oLng = localStorage.getItem('fs_office_lng');
-  if (oLat && oLng) {
-    return `https://www.google.com/maps/dir/?api=1&origin=${oLat},${oLng}&destination=${report.citizen_lat},${report.citizen_lng}`;
-  }
-  return `https://www.google.com/maps/dir/?api=1&destination=${report.citizen_lat},${report.citizen_lng}`;
-}
-
-function renderReportDetail(report) {
-  document.getElementById('report-detail-placeholder').classList.add('hidden');
-  const panel = document.getElementById('report-detail');
-  panel.classList.remove('hidden');
-  const time = new Date(report.submitted_at+'Z').toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:true,dateStyle:'medium',timeStyle:'short'});
-  const imgSrc = report.image_path ? `${API}/static/${report.image_path}` : null;
-  const vidSrc = report.video_path ? `${API}/static/${report.video_path}` : null;
-
-  // Caller info box
-  const callerBox = (report.citizen_name || report.citizen_phone) ? `
-    <div class="caller-info-box">
-      ${report.citizen_name  ? `<div class="caller-info-item"><div class="caller-info-label">Reporter Name</div><div class="caller-info-val">👤 ${report.citizen_name}</div></div>` : ''}
-      ${report.citizen_phone ? `<div class="caller-info-item"><div class="caller-info-label">Phone</div><div class="caller-info-val"><a href="tel:${report.citizen_phone}" style="color:var(--fire-orange);text-decoration:none">📞 ${report.citizen_phone}</a></div></div>` : ''}
-    </div>` : '';
-
-  panel.innerHTML = `
-    <div class="detail-header">
-      <div>
-        <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">INCIDENT REPORT</div>
-        <div class="detail-title">📍 ${report.address_hint||`${(+report.citizen_lat).toFixed(4)}°N, ${(+report.citizen_lng).toFixed(4)}°E`}</div>
-        <div style="font-size:13px;color:var(--text-muted);margin-top:4px">🕐 ${time}</div>
-      </div>
-      <div style="display:flex;gap:8px">${statusBadge(report.status)} ${report.severity?`<span class="badge badge-${report.severity.toLowerCase()}">${report.severity}</span>`:''}</div>
-    </div>
-    ${callerBox}
-    ${imgSrc?`<div class="bbox-canvas-wrap detail-image" id="img-wrap"><img src="${imgSrc}" id="detail-img" style="width:100%;max-height:280px;object-fit:contain"/><canvas id="bbox-canvas" class="bbox-canvas"></canvas></div>`:''}
-    ${vidSrc?`<div class="detail-image"><video src="${vidSrc}" controls style="width:100%;max-height:280px"></video></div>`:''}
-    ${!imgSrc&&!vidSrc?`<div style="background:var(--bg-panel);border-radius:var(--radius-md);height:100px;display:flex;align-items:center;justify-content:center;font-size:32px;margin-bottom:20px">🔥</div>`:''}
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px">
-      <div class="card" style="padding:14px"><div class="label">Coordinates</div>
-        <div style="font-size:14px;font-weight:600">${(+report.citizen_lat).toFixed(5)}°N, ${(+report.citizen_lng).toFixed(5)}°E</div></div>
-      <div class="card" style="padding:14px"><div class="label">Update Status</div>
-        <select class="status-select" onchange="updateStatus('${report.id}',this.value)">
-          <option ${report.status==='Pending'?'selected':''}>Pending</option>
-          <option ${report.status==='Dispatched'?'selected':''}>Dispatched</option>
-          <option ${report.status==='Resolved'?'selected':''}>Resolved</option>
-        </select></div>
-    </div>
-    <div style="margin-bottom:20px">
-      <div class="label">Incident Notes</div>
-      <textarea class="input textarea" id="notes-area" placeholder="Add dispatch notes...">${report.notes||''}</textarea>
-      <div style="display:flex; gap:10px; margin-top:8px;">
-        <button class="btn btn-secondary btn-sm" onclick="saveNotes('${report.id}')">💾 Save Notes</button>
-        <button class="btn btn-secondary btn-sm" style="color:var(--danger); border-color:var(--danger);" onclick="deleteReport('${report.id}')">🗑️ Delete Report</button>
-      </div>
-    </div>
-    ${report.analysis_done ? renderAnalysisHTML(report) :
-      `<button class="btn btn-primary" onclick="runAnalysis('${report.id}')" id="btn-analyze">🔬 Run Fire Analysis</button>`}
-    <div id="analysis-result-${report.id}"></div>
-    <div style="margin-top:24px"><div class="label" style="margin-bottom:10px">📍 Location on Map</div>
-      <div class="map-panel-container" style="height:220px; margin-bottom:12px"><div id="rmap-${report.id}" style="width:100%;height:100%"></div></div>
-      <a href="https://www.google.com/maps/dir/?api=1&destination=${report.citizen_lat},${report.citizen_lng}" target="_blank" class="btn btn-primary btn-full" style="text-decoration:none; display:flex; justify-content:center; align-items:center; gap:8px;">
-        🗺️ Get Directions (Google Maps)
-      </a>
-    </div>`;
-
-  setTimeout(() => {
-    const mapId = `rmap-${report.id}`;
-    const el = document.getElementById(mapId);
-    if (!el || el._leaflet_id) return;
-    const m = L.map(mapId).setView([report.citizen_lat, report.citizen_lng], 13);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OSM'}).addTo(m);
-    L.marker([report.citizen_lat,report.citizen_lng],{
-      icon:L.divIcon({html:'<div style="font-size:28px">🔥</div>',className:'',iconAnchor:[14,14]})
-    }).addTo(m).bindPopup('<strong style="color:#FF4500">Fire Reported Here</strong>').openPopup();
-  }, 150);
-
-  if (report.analysis_done && report.bounding_box) {
-    setTimeout(() => {
-      try {
-        const bx = typeof report.bounding_box === 'string' ? JSON.parse(report.bounding_box) : report.bounding_box;
-        if (bx) drawBBox(bx);
-      } catch(e) {}
-    }, 250);
-  }
-}
-
-function renderAnalysisHTML(data) {
-  const sev   = data.severity || '—';
-  const water = data.water_liters ? `${(+data.water_liters).toLocaleString('en-IN')} L` : '—';
-  const conf  = data.confidence ? `${data.confidence}%` : '—';
-  let equip = data.equipment;
-  if (typeof equip === 'string') try{ equip=JSON.parse(equip); }catch(_){ equip=null; }
-  return `<div class="analysis-card">
-    <div class="analysis-title">🔬 Fire Analysis <span class="badge badge-${sev.toLowerCase()}">${sev}</span></div>
-    <div class="analysis-grid">
-      <div class="analysis-item"><div class="analysis-label">Severity</div><div class="analysis-val fire-color-${sev.toLowerCase()}">${sev}</div></div>
-      <div class="analysis-item"><div class="analysis-label">Confidence</div><div class="analysis-val">${conf}</div></div>
-      <div class="analysis-item"><div class="analysis-label">Water Required</div><div class="analysis-val" style="color:var(--info);font-size:15px">${water}</div><div class="water-display">+10% safety buffer included</div></div>
-      <div class="analysis-item"><div class="analysis-label">Fire Ratio</div><div class="analysis-val">${data.fire_pixel_ratio!==undefined?data.fire_pixel_ratio+'%':'—'}</div></div>
-    </div>
-    ${equip?`<div class="equip-card"><div class="equip-title">🧯 Equipment Recommendation</div>
-      <div class="equip-row"><span class="equip-key">Primary</span><span>${equip.primary||'—'}</span></div>
-      <div class="equip-row"><span class="equip-key">Type</span><span>${equip.type||'—'}</span></div>
-      <div class="equip-row"><span class="equip-key">Units</span><span>${equip.units||'—'}</span></div>
-      <div class="equip-row"><span class="equip-key">Crew</span><span>${equip.crew||'—'}</span></div>
-      <div class="equip-row"><span class="equip-key">Response</span><span>${equip.response_time||'—'}</span></div>
-    </div>`:''}
-  </div>`;
-}
-
-async function runAnalysis(rid) {
-  const btn = document.getElementById('btn-analyze');
-  if(btn){ btn.disabled=true; btn.textContent='⏳ Analyzing...'; }
-  try {
-    const res = await fetchWithRetry(`${API}/api/reports/${rid}/analyze`,{method:'POST',headers:authHeaders()});
-    const data = await res.json();
-    if(!res.ok) throw new Error(data.error||'Failed');
-    const idx = allReports.findIndex(r => r.id===rid);
-    if(idx>=0){ allReports[idx].severity=data.severity; allReports[idx].water_liters=data.water_liters; allReports[idx].equipment=JSON.stringify(data.equipment); allReports[idx].analysis_done=1; }
-    const c = document.getElementById(`analysis-result-${rid}`);
-    if(c) c.innerHTML = renderAnalysisHTML(data);
-    if(data.bounding_box) drawBBox(data.bounding_box);
-    if(btn) btn.remove();
-    renderReportList(allReports); loadStats();
-    showToast(`${data.severity} fire detected!`, data.severity==='Large'?'error':data.severity==='Medium'?'warning':'success');
-  } catch(ex) { showToast('Analysis failed: '+ex.message,'error'); if(btn){btn.disabled=false;btn.textContent='🔬 Run Fire Analysis';} }
-}
-
-function drawBBox(bbox) {
-  const img=document.getElementById('detail-img'), cv=document.getElementById('bbox-canvas');
-  if(!img||!cv) return;
-  const render=()=>{
-    cv.width=img.offsetWidth; cv.height=img.offsetHeight;
-    const sx=img.offsetWidth/(img.naturalWidth||img.offsetWidth), sy=img.offsetHeight/(img.naturalHeight||img.offsetHeight);
-    const ctx=cv.getContext('2d');
-    ctx.strokeStyle='#FF4500'; ctx.lineWidth=3;
-    ctx.strokeRect(bbox.x*sx,bbox.y*sy,bbox.width*sx,bbox.height*sy);
-    ctx.fillStyle='rgba(255,69,0,.12)'; ctx.fillRect(bbox.x*sx,bbox.y*sy,bbox.width*sx,bbox.height*sy);
-    ctx.fillStyle='#FF4500'; ctx.font='bold 12px Inter'; ctx.fillText('🔥 FIRE',bbox.x*sx+4,bbox.y*sy+16);
-  };
-  img.complete?render():(img.onload=render);
-}
-
-async function updateStatus(rid, status) {
-  try {
-    await fetch(`${API}/api/reports/${rid}/status`,{method:'PATCH',headers:authHeaders(),body:JSON.stringify({status})});
-    const idx=allReports.findIndex(r=>r.id===rid); if(idx>=0) allReports[idx].status=status;
-    renderReportList(allReports); loadStats(); showToast(`Status → ${status}`,'success');
-  } catch(_){ showToast('Failed to update status','error'); }
-}
-
-async function saveNotes(rid) {
-  const notes = document.getElementById('notes-area').value;
-  try {
-    await fetch(`${API}/api/reports/${rid}/notes`,{method:'PATCH',headers:authHeaders(),body:JSON.stringify({notes})});
-    showToast('Notes saved','success');
-  } catch(_){ showToast('Failed to save notes','error'); }
-}
-
-async function deleteReport(rid) {
-  if (!confirm('Are you sure you want to delete this report? This action cannot be undone.')) return;
-  try {
-    const res = await fetchWithRetry(`${API}/api/reports/${rid}`, { method:'DELETE', headers:authHeaders() });
-    if (!res.ok) throw new Error('Failed to delete');
-    showToast('Report deleted successfully', 'success');
-    allReports = allReports.filter(r => r.id !== rid);
-    renderReportList(allReports);
-    loadStats();
-    updateMapMarkers();
-    switchDashTab('overview');
-  } catch(e) {
-    showToast('Failed to delete report', 'error');
-  }
-}
-
-// ── Dashboard Map ─────────────────────────────────────
-function initDashMap() {
-  const mapEl = document.getElementById('dashboard-map');
-  if (!mapEl) return;
-  if (mapEl._leaflet_id && dashMap) return; // Already initialized and matches variable
-  
-  if (dashMap) {
-    try { dashMap.remove(); } catch(e) {}
-    dashMap = null;
-  }
-  
-  // If element has a leaflet ID but our variable is null, it means the map exists but wasn't tracked
-  if (mapEl._leaflet_id) {
-    // We can't easily re-bind, so we clear the container
-    mapEl.innerHTML = "";
-    const newDiv = document.createElement('div');
-    newDiv.id = 'dashboard-map';
-    newDiv.style.width = '100%';
-    newDiv.style.height = '100%';
-    mapEl.parentNode.replaceChild(newDiv, mapEl);
-  }
-
-  dashMap = L.map('dashboard-map',{center:[20.5937,78.9629],zoom:5,minZoom:4,maxZoom:16});
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OSM',maxZoom:19}).addTo(dashMap);
-  dashMap.setMaxBounds(L.latLngBounds([6.0,68.0],[37.5,97.5]).pad(0.2));
-  
-  fetch(API+'/api/offices').then(r=>r.json()).then(offices=>{
-    const myId=localStorage.getItem('fs_office_id');
-    offices.forEach(o=>{
-      L.marker([o.lat,o.lng],{
-        icon:L.divIcon({html:'<div style="font-size:20px">🚒</div>',className:'',iconAnchor:[10,10]})
-      }).addTo(dashMap).bindPopup(
-        `<strong style="color:${o.id===myId?'#3B82F6':'#FF4500'}">${o.id===myId?'🏢 Your Station: ':'🚒 '}${o.name}</strong><br/>
-         <span style="font-size:12px">${o.address}</span><br/><span style="font-size:12px">📞 ${o.contact}</span>`
-      );
-    });
-  }).catch(()=>{});
-}
-
-function updateMapMarkers() {
-  if (!dashMap) return;
-  reportMarkers.forEach(m=>dashMap.removeLayer(m)); reportMarkers=[];
-  
-  const isMapTab = document.getElementById('tab-map').classList.contains('active');
-  let reportsToShow = allReports;
-  
-  if (selectedReportId) {
-    reportsToShow = allReports.filter(r => r.id === selectedReportId);
-    const clearBtn = document.getElementById('btn-clear-map');
-    if (clearBtn) clearBtn.style.display = 'block';
-  } else {
-    const clearBtn = document.getElementById('btn-clear-map');
-    if (clearBtn) clearBtn.style.display = 'none';
-  }
-
-  reportsToShow.forEach(r=>{
-    const dot={Pending:'🔴',Dispatched:'🟡',Resolved:'🟢'}[r.status]||'🔴';
-    const m=L.marker([r.citizen_lat,r.citizen_lng],{
-      icon:L.divIcon({html:`<div style="font-size:18px">${dot}</div>`,className:'',iconAnchor:[9,9]})
-    }).addTo(dashMap);
-    const time=new Date(r.submitted_at+'Z').toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:true});
-    m.bindPopup(`<div style="min-width:170px"><strong style="color:#FF4500">🔥 Report</strong><br/>📍 ${r.address_hint||`${(+r.citizen_lat).toFixed(3)}, ${(+r.citizen_lng).toFixed(3)}`}<br/>🕐 ${time}<br/>Status: <strong>${r.status}</strong>${r.severity?'<br/>Severity: <strong>'+r.severity+'</strong>':''}${r.citizen_name?'<br/>👤 '+r.citizen_name:''}<br/><a href="#" onclick="openReport('${r.id}')" style="color:#FF4500">View Details →</a></div>`);
-    reportMarkers.push(m);
-  });
-
-  if (selectedReportId && reportsToShow.length > 0 && isMapTab) {
-    dashMap.flyTo([reportsToShow[0].citizen_lat, reportsToShow[0].citizen_lng], 14, { duration: 1.0 });
-  }
-}
-
-// ── SSE ───────────────────────────────────────────────
-function connectSSE() {
-  const oid=localStorage.getItem('fs_office_id'); if(!oid) return;
-  if(sseSource) {
-    console.log('Reconnecting SSE...');
-    sseSource.close();
-  } else {
-    console.log('Connecting to real-time alert stream...');
-  }
-  
-  sseSource=new EventSource(`${API}/api/sse/${oid}`);
-  
-  sseSource.onopen = () => {
-    console.log('✅ Real-time alert stream connected');
-    showToast('📡 Connected to live alerts', 'success');
-    loadReports(); // Fetch latest reports on connection
-  };
-  
-  sseSource.onmessage=e=>{
-    try{
-      const d=JSON.parse(e.data);
-      if(d.type==='new_report') handleNewAlert(d);
-    }catch(_){}
-  };
-  
-  sseSource.onerror=(err)=>{
-    console.error('SSE Error:', err);
-    sseSource.close();
-    setTimeout(connectSSE, 5000);
-  };
-}
-function handleNewAlert(data) {
-  newAlertCount++;
-  const b=document.getElementById('notif-count'); b.textContent=newAlertCount; b.classList.remove('hidden');
-  const caller = data.citizen_name ? ` from ${data.citizen_name}` : ` from ${data.address_hint||`${data.citizen_lat?.toFixed(3)}, ${data.citizen_lng?.toFixed(3)}`}`;
-  document.getElementById('new-alert-text').textContent=`🚨 New report${caller}!`;
-  document.getElementById('new-alert-banner').classList.remove('hidden');
-  showToast('🚨 New fire report received!','error');
-  loadReports(); loadStats();
-}
-function dismissBanner() {
-  document.getElementById('new-alert-banner').classList.add('hidden');
-  newAlertCount=0;
-  const b=document.getElementById('notif-count'); b.textContent='0'; b.classList.add('hidden');
-}
-
-// ── Tabs ──────────────────────────────────────────────
-function switchDashTab(tab) {
-  ['overview','report','map'].forEach(t=>{
-    document.getElementById('tab-'+t).classList.toggle('active',t===tab);
-    document.getElementById('dtab-'+t).classList.toggle('active',t===tab);
-  });
-  if(tab==='map') {
-    updateMapMarkers();
-    setTimeout(()=>{ if(dashMap) dashMap.invalidateSize(); },120);
-  }
-}
-
-// ── PDF ───────────────────────────────────────────────
-async function exportPDF() {
-  showToast('Generating PDF...','info');
-  try {
-    const res=await fetch(API+'/api/reports/export-pdf',{headers:authHeaders()});
-    if(!res.ok) throw new Error('Export failed');
-    const blob=await res.blob();
-    const url=URL.createObjectURL(blob);
-    const a=document.createElement('a'); a.href=url;
-    a.download=`FireSense_${new Date().toISOString().slice(0,10)}.pdf`;
-    a.click(); URL.revokeObjectURL(url);
-    showToast('PDF downloaded!','success');
-  } catch(e){ showToast('PDF export failed','error'); }
-}
-
-// ── Account Management ────────────────────────────────
-async function deleteAccount() {
-  const confirmMsg = "⚠️ CRITICAL: Are you sure you want to PERMANENTLY delete your fire station account?\n\nThis will remove your station from the map and delete ALL incident reports sent to you. This action CANNOT be undone.";
-  if (!confirm(confirmMsg)) return;
-  
-  const finalConfirm = prompt("To confirm deletion, please type your station name exactly as it appears (see top right):");
-  const myName = localStorage.getItem('fs_office_name');
-  
-  if (finalConfirm !== myName) {
-    showToast("Deletion cancelled: Station name did not match.", "info");
-    return;
-  }
-  
-  showToast("Deleting account...", "info");
-  try {
-    const res = await fetch(`${API}/api/offices/me`, {
-      method: 'DELETE',
-      headers: authHeaders()
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to delete account');
-    
-    showToast("Account deleted successfully.", "success");
-    // Small delay to let the toast be seen
-    setTimeout(() => logout(), 1500);
-  } catch(ex) {
-    showToast("Error: " + ex.message, "error");
-  }
-}
-
-// ── Logout ────────────────────────────────────────────
-function logout() {
-  if(sseSource) sseSource.close();
-  localStorage.removeItem('fs_token');
-  localStorage.removeItem('fs_office_id');
-  localStorage.removeItem('fs_office_name');
-  localStorage.removeItem('fs_office_lat');
-  localStorage.removeItem('fs_office_lng');
-  
-  dashInited=false; 
-  if (dashMap) {
-    try { dashMap.remove(); } catch(e) {}
-    dashMap = null;
-  }
-  reportMarkers=[];
-  
-  showPage('citizen');
-  showToast('Logged out successfully','info');
-}
-
-/* ══════════════════════════════════════════════════════
-   BOOT
-══════════════════════════════════════════════════════ */
+window.addEventListener('pagehide', stopCitizenCamera);
 window.addEventListener('DOMContentLoaded', () => {
-  const token = localStorage.getItem('fs_token');
-  const path = window.location.pathname;
-  const hash = window.location.hash.replace('#', '');
-
-  if (token) {
-    // If already logged in, go straight to dashboard
-    showPage('dashboard');
-  } else {
-    if (hash === 'login' || path === '/login') {
-      showPage('login');
-    } else if (hash === 'register' || path === '/register') {
-      showPage('register');
-    } else {
-      showPage('citizen');
-    }
+  if (practice) {
+    document.querySelector('.hero h1').textContent = 'Practice report';
+    byId('practice-notice').hidden = false;
+    byId('practice-label').textContent = 'Private practice. Use sample data only.';
+    byId('suc-practice').hidden = false;
+    byId('success-title').textContent = 'Practice report submitted';
+    byId('btn-report').querySelector('span').textContent = submitLabel;
+    document.querySelector('.fine-print span').textContent = 'Only your practice station will receive this report.';
+    api('/api/auth/me').then(station => {
+      if (!station.practice_only) return location.replace('/dashboard');
+      byId('practice-label').textContent = 'Private practice with ' + station.name + '. Use sample data only.';
+    }).catch(error => {
+      if (error.status === 401) location.replace('/login');
+      else showToast(error.message, 'error');
+    });
+  }
+  byId('loc-status').textContent = pinHint();
+  initMap();
+  const zone = byId('cam-zone');
+  if (zone) {
+    zone.addEventListener('dragover', event => {
+      event.preventDefault();
+      zone.classList.add('drag-over');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+    zone.addEventListener('drop', event => {
+      event.preventDefault();
+      zone.classList.remove('drag-over');
+      const file = event.dataTransfer?.files?.[0];
+      if (file) preview(file);
+    });
   }
 });
 
-// History popstate handles fallback (though we now also use hashchange)
-window.addEventListener('popstate', () => {
-  const path = window.location.pathname;
-  const hash = window.location.hash.replace('#', '');
-  if (hash) return; // Handled by hashchange
-  if (path === '/login') showPage('login');
-  else if (path === '/register') showPage('register');
-  else if (path === '/dashboard') showPage('dashboard');
-  else if (path === '/') showPage('citizen');
+bindActions('click', {
+  openGuide: () => byId('guide').showModal(), toggleMap, stopCitizenCamera,
+  flipCamera, retakeMedia, nativePhoto, startCitizenCamera, triggerUpload, captureFrame,
+  startVideoRecord, stopVideoRecord, clearSelectedMedia, detectLocation, submitReport, reportAnother,
 });
-
-// IntersectionObserver to pause camera when scrolled out of view on desktop
-if ('IntersectionObserver' in window) {
-  const camObserver = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      // Only do this if we are actively on the citizen page
-      if (document.getElementById('page-citizen').classList.contains('active')) {
-        if (!entry.isIntersecting) {
-          stopCitizenCamera();
-        }
-      }
-    });
-  }, { threshold: 0.1 });
-
-  const camZone = document.getElementById('cam-zone');
-  if (camZone) camObserver.observe(camZone);
-}
+bindActions('change', { handleFileSelect: event => handleFileSelect(event.currentTarget) });
+bindActions('submit', { setManualLocation });
