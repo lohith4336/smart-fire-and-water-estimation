@@ -19,8 +19,9 @@ import app as server
 
 
 def check(browser, options, base, engine):
+    permissions = ["geolocation", "camera"] if engine == "chromium" else ["geolocation"]
     context = browser.new_context(**options, geolocation={"latitude": 19, "longitude": 77},
-                                  permissions=["geolocation"])
+                                  permissions=permissions)
     errors, uploads = [], []
     context.on("page", lambda p: p.on("pageerror", lambda exc: errors.append(str(exc))))
     context.on("request", lambda req: uploads.append(req.url) if req.method == "POST" else None)
@@ -91,6 +92,19 @@ def check(browser, options, base, engine):
     page.click("#btn-report")
     page.wait_for_selector("#success-screen[open]")
     page.click('[data-click="reportAnother"]')
+    if engine == "chromium":
+        page.click("#btn-detect")
+        expect(page.locator("#manual-lat")).to_have_value("19.000000")
+        page.click('[data-click="startCitizenCamera"]')
+        page.click("#btn-rec-start")
+        expect(page.locator("#rec-dot")).to_have_text("Recording", timeout=8000)
+        page.wait_for_timeout(1200)
+        page.click("#btn-rec-stop")
+        page.wait_for_selector("#snap-vid")
+        page.click("#btn-report")
+        page.wait_for_selector("#success-screen[open]")
+        assert any(row["video_url"] for row in context.request.get(base + "/api/reports").json())
+        page.click('[data-click="reportAnother"]')
     page.evaluate("""Object.defineProperty(navigator, 'mediaDevices', {
       value: {getUserMedia: () => Promise.reject(new Error('denied'))}
     })""")

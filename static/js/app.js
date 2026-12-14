@@ -35,6 +35,7 @@ function stopCitizenCamera() {
   cameraRequest++;
   starting = false;
   if (recorder?.state === 'recording') recorder.stop();
+  if (recorder) resetRecording();
   stream?.getTracks().forEach(track => track.stop());
   stream = null;
   byId('cam-feed').srcObject = null;
@@ -68,6 +69,7 @@ async function startCitizenCamera() {
   byId('media-indicator').textContent = 'Allow camera access or choose Upload file.';
   starting = true;
   const request = ++cameraRequest;
+  let playbackTimeout;
   try {
     const next = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -89,13 +91,18 @@ async function startCitizenCamera() {
     byId('cam-feed').style.display = 'block';
     byId('cam-prompt').style.display = 'none';
     byId('cam-controls').style.display = 'flex';
+    // Bring the preview into view before asking mobile browsers to play it.
+    byId('cam-zone').scrollIntoView({ block: 'center' });
+    playbackTimeout = setTimeout(() => {
+      if (request === cameraRequest && starting) cameraFallback();
+    }, 8000);
     await byId('cam-feed').play();
     if (request !== cameraRequest) return;
     byId('btn-capture').disabled = byId('btn-rec-start').disabled = false;
-    byId('cam-zone').scrollIntoView({ block: 'center' });
   } catch {
     if (request === cameraRequest) cameraFallback();
   } finally {
+    clearTimeout(playbackTimeout);
     if (request === cameraRequest) starting = false;
   }
 }
@@ -137,7 +144,7 @@ function startVideoRecord() {
     showToast('Video recording is unavailable in this browser.', 'warning');
     return;
   }
-  const mimeType = ['video/webm', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+  const mimeType = ['video/webm;codecs=vp8', 'video/mp4', 'video/webm'].find(type => MediaRecorder.isTypeSupported(type));
   if (!mimeType) {
     showToast('This browser cannot record a supported video format.', 'warning');
     return;
@@ -148,7 +155,9 @@ function startVideoRecord() {
   let failed = false;
   try {
     recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2500000 });
+    const activeRecorder = recorder;
     recorder.ondataavailable = ({ data }) => {
+      if (activeRecorder !== recorder) return;
       bytes += data.size;
       if (bytes > 40 * 1024 * 1024) {
         tooLarge = true;
@@ -156,24 +165,27 @@ function startVideoRecord() {
       } else if (data.size && !tooLarge) {
         chunks.push(data);
         // Some browsers emit a header before any video frames are encoded.
-        if (bytes > 1024 && request === cameraRequest) {
+        if (bytes > 1024 && activeRecorder.state === 'recording') {
           byId('btn-rec-stop').disabled = false;
           byId('rec-dot').textContent = 'Recording';
         }
       }
     };
     recorder.onstop = () => {
+      if (activeRecorder !== recorder) return;
       resetRecording();
       if (request !== cameraRequest || failed) return;
       if (tooLarge) {
         showToast('The recording exceeds 40 MB. Try a shorter clip.', 'error');
       } else if (bytes > 1024) {
-        preview(new File(chunks, mimeType === 'video/webm' ? 'recording.webm' : 'recording.mp4', { type: mimeType }), true);
+        const container = mimeType.split(';')[0];
+        preview(new File(chunks, container === 'video/webm' ? 'recording.webm' : 'recording.mp4', { type: container }), true);
       } else {
         showToast('No video was captured. Please try again or upload a clip.', 'error');
       }
     };
     recorder.onerror = () => {
+      if (activeRecorder !== recorder) return;
       failed = true;
       resetRecording();
       showToast('Recording failed. You can upload a video instead.', 'error');
@@ -193,7 +205,11 @@ function startVideoRecord() {
   const start = performance.now();
   recordTimer = setInterval(() => {
     const seconds = Math.floor((performance.now() - start) / 1000);
-    if (seconds >= 1) byId('btn-rec-stop').disabled = false;
+    // Some devices buffer all frames until stop. Give slow encoders time to start.
+    if (seconds >= 3 && recorder?.state === 'recording') {
+      byId('btn-rec-stop').disabled = false;
+      byId('rec-dot').textContent = 'Recording';
+    }
     byId('rec-timer').textContent = `00:${String(seconds).padStart(2, '0')}`;
     if (seconds >= 30) stopVideoRecord();
   }, 250);
@@ -211,7 +227,10 @@ function resetRecording() {
 }
 
 function stopVideoRecord() {
-  if (recorder?.state === 'recording') recorder.stop();
+  if (recorder?.state !== 'recording') return;
+  byId('btn-rec-stop').disabled = true;
+  byId('rec-dot').textContent = 'Saving…';
+  recorder.stop();
 }
 
 function triggerUpload() {
